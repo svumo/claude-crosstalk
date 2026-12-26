@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 449" width="1200" height="449" role="img" aria-label="A Claude Code session on the work profile. /crosstalk lists two other sessions, Review the PR on personal and Write the docs on glm. /crosstalk to personal sends the first one a message, and its reply arrives in the transcript under Crosstalk, with the sender's name and the time." font-family="ui-monospace,SFMono-Regular,'Cascadia Mono',Menlo,Consolas,'DejaVu Sans Mono',monospace">
+<defs><linearGradient id="panel" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b1b3a"/><stop offset="1" stop-color="#0b1020"/></linearGradient></defs>
+<rect width="1200" height="449" rx="20" fill="url(#panel)"/>
+<path d="M0 58H1200" stroke="#ffffff" stroke-opacity="0.12"/>
+<circle cx="36" cy="29" r="7" fill="#8b5cf6"/><circle cx="60" cy="29" r="7" fill="#2dd4bf"/><circle cx="84" cy="29" r="7" fill="#7dd3fc"/>
+<text x="600" y="35" font-size="17" fill="#94a3b8" text-anchor="middle">work · C:\code\my-app</text>
+<rect x="26" y="82" width="1148" height="33" rx="8" fill="#ffffff" fill-opacity="0.07"/>
+<text x="40.0" y="104" font-size="19" font-weight="700" fill="#a78bfa" textLength="11.4" lengthAdjust="spacingAndGlyphs">❯</text>
+<text x="62.8" y="104" font-size="19" font-weight="600" fill="#ffffff" textLength="114.0" lengthAdjust="spacingAndGlyphs">/crosstalk</text>
+<text x="40.0" y="151" font-size="19" font-weight="400" fill="#e2e8f0" textLength="1048.8" lengthAdjust="spacingAndGlyphs">You are work/my-app-7f3e. Others running: Review the PR (personal/review-the-pr-1a2b), Write</text>
+<text x="40.0" y="180" font-size="19" font-weight="400" fill="#e2e8f0" textLength="855.0" lengthAdjust="spacingAndGlyphs">the docs (glm/write-the-docs-730f). Wake-ups since you last typed: 0 of 25.</text>
+<text x="40.0" y="209" font-size="19" font-weight="400" fill="#94a3b8" textLength="11.4" lengthAdjust="spacingAndGlyphs">…</text>
+<rect x="26" y="234" width="1148" height="33" rx="8" fill="#ffffff" fill-opacity="0.07"/>
+<text x="40.0" y="256" font-size="19" font-weight="700" fill="#a78bfa" textLength="11.4" lengthAdjust="spacingAndGlyphs">❯</text>
+<text x="62.8" y="256" font-size="19" font-weight="600" fill="#ffffff" textLength="889.2" lengthAdjust="spacingAndGlyphs">/crosstalk to personal Please review my changes on this branch before I merge.</text>
+<text x="40.0" y="303" font-size="19" font-weight="400" fill="#e2e8f0" textLength="592.8" lengthAdjust="spacingAndGlyphs">Sent to Review the PR (personal/review-the-pr-1a2b).</text>
+<text x="40.0" y="350" font-size="19" font-weight="700" fill="#5eead4" textLength="718.2" lengthAdjust="spacingAndGlyphs">Crosstalk ← Review the PR (personal/review-the-pr-1a2b) · 14:32</text>
+<text x="40.0" y="379" font-size="19" font-weight="400" fill="#ffffff" textLength="1014.6" lengthAdjust="spacingAndGlyphs">Two things before you merge: the redirect in login.ts drops the query string, and nothing</text>
+<text x="40.0" y="408" font-size="19" font-weight="400" fill="#ffffff" textLength="524.4" lengthAdjust="spacingAndGlyphs">tests an expired session. The rest looks good.</text>
+</svg>

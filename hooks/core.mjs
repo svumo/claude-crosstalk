@@ -562,31 +562,36 @@ export function vscodeLink(ask, scheme = "vscode") {
 // `shell` is pwsh (PowerShell 7) only when it is installed; Windows PowerShell always is.
 export function windowArgv(cwd, command, sameWindow = false, shell = "pwsh") {
   const target = sameWindow ? ["-w", "0", "new-tab"] : ["-w", "new"];
-  return ["wt", ...target, "-d", cwd, shell, "-NoExit", "-Command", command];
+  // wt reads a bare ; as "and then another command", so one in a folder's name is escaped.
+  return ["wt", ...target, "-d", String(cwd).replace(/;/g, "\\;"), shell, "-NoExit", "-Command", command];
 }
 
 // wt.exe is an App Execution Alias (a zero-byte file in WindowsApps). Claude Code's host runs on
 // Bun, which cannot start such a file itself ("Executable not found in $PATH", even by its full
 // path), but cmd.exe can. The same reason the VS Code command line goes through cmd.exe.
+// The host puts quotes only around an argument with a space, a tab or a quote in it. In any other,
+// cmd.exe would act on its own signs (a folder named R&D would run "D"), so they get a caret.
 export function viaCmd(argv) {
-  return ["cmd.exe", "/d", "/c", ...argv];
+  return ["cmd.exe", "/d", "/c", ...argv.map((arg) => (/[\s"]/.test(arg) ? arg : arg.replace(/[&|<>^()]/g, "^$&")))];
 }
 
 // A remote shell (SSH), a service or a scheduled job runs in Windows session 0, which has no
 // desktop: Windows Terminal crashes there and a console window dies at once. The person's desktop
 // is another session. A one-shot scheduled task that runs as them, interactive only, starts the
-// program on that desktop. `argv` is a cmd.exe command line (from viaCmd). The task is removed
-// afterwards; the script fails, with the reason, when nobody is signed in on the desktop.
+// program on that desktop. `argv` is the program and its arguments, as they are; cmd.exe starts it,
+// and every argument that isn't a plain word is quoted here. The task is removed afterwards; the
+// script fails, with the reason in plain text, when nobody is signed in on the desktop.
 export function interactiveTaskScript(argv) {
-  const quote = (arg) => (/^[\w\-.:\\/=]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"')}"`);
+  const quote = (arg) => (/^[\w\-.:\\/=]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"').replace(/\\+$/, "$&$&")}"`);
   const literal = (text) => `'${String(text).replace(/'/g, "''")}'`;
-  const [exe, ...args] = argv;
+  const args = ["/d", "/c", ...argv];
   return [
     "$ErrorActionPreference = 'Stop'",
+    "$ProgressPreference = 'SilentlyContinue'", // else progress is written to stderr, as XML
     "$name = 'crosstalk-open-' + [guid]::NewGuid().ToString('N').Substring(0, 8)",
     "$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name",
     "try {",
-    `  $action = New-ScheduledTaskAction -Execute ${literal(exe)} -Argument ${literal(args.map(quote).join(" "))}`,
+    `  $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ${literal(args.map(quote).join(" "))}`,
     "  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited",
     "  Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null",
     "  Start-ScheduledTask -TaskName $name",
@@ -594,9 +599,14 @@ export function interactiveTaskScript(argv) {
     "  Start-Sleep -Seconds 2",
     "  $result = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult",
     "  if ($result -ne 0 -and $result -ne 267009) { throw ('the desktop did not start it (task result ' + $result + '). Is anyone signed in at the computer?') }",
+    // An uncaught error from an encoded command reaches stderr as XML too, so it is written here.
+    "} catch {",
+    "  [Console]::Error.WriteLine($_.Exception.Message)",
+    "  $failed = $true",
     "} finally {",
     "  Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue",
     "}",
+    "if ($failed) { exit 1 }",
   ].join("\n");
 }
 

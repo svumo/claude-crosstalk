@@ -566,6 +566,14 @@ test('wt is started through cmd.exe, as the host (Bun) cannot start an App Execu
   expect(viaCmd(windowArgv('C:\\code', 'claude zai', false, 'powershell'))).toEqual(['cmd.exe', '/d', '/c', 'wt', '-w', 'new', '-d', 'C:\\code', 'powershell', '-NoExit', '-Command', 'claude zai'])
 })
 
+test('a folder name with cmd or wt signs in it reaches the window whole', async () => {
+  // The host quotes an argument only for a space, a tab or a quote; the caret covers the rest.
+  expect(viaCmd(windowArgv('C:\\R&D', 'claude zai'))[7]).toBe('C:\\R^&D')
+  expect(viaCmd(windowArgv('C:\\a(b)^c', 'claude zai'))[7]).toBe('C:\\a^(b^)^^c')
+  expect(viaCmd(windowArgv('C:\\my R&D (x)', 'claude zai'))[7]).toBe('C:\\my R&D (x)')
+  expect(windowArgv('C:\\a;b', 'claude zai')[4]).toBe('C:\\a\\;b') // a bare ; starts a second wt command
+})
+
 test('the session that opened is the new one of that profile in this folder', async () => {
   const r = (id: string, profile: string, cwd: string, startedAt: number) => ({ id, profile, address: `${profile}/${id}`, cwd, startedAt, seenAt: NOW })
   const records = [r('old', 'zai', 'C:\\code\\proj', NOW - 99_000), r('else', 'zai', 'C:\\other', NOW), r('w', 'work', 'C:\\code\\proj', NOW), r('new', 'zai', 'c:/code/proj/', NOW)]
@@ -720,13 +728,17 @@ const decodeCommand = (b64: string) => {
 }
 
 test('a launch from a session with no desktop is a one-shot interactive task that is always removed', async () => {
-  const argv = viaCmd(windowArgv('C:\\my code\\a & b', "claude zai --model opus", false, 'powershell'))
+  const argv = windowArgv('C:\\my code\\a & b', "claude zai --model opus", false, 'powershell')
   const script = interactiveTaskScript(argv)
   expect(script).toMatch(/New-ScheduledTaskAction -Execute 'cmd\.exe' -Argument '\/d \/c wt -w new -d "C:\\my code\\a & b" powershell -NoExit -Command "claude zai --model opus"'/)
   expect(script).toMatch(/-LogonType Interactive -RunLevel Limited/)
   expect(script).toMatch(/finally \{\n {2}Unregister-ScheduledTask/)
   expect(script).toMatch(/Is anyone signed in at the computer\?/)
-  expect(interactiveTaskScript(['cmd.exe', "it's"])).toMatch(/-Argument '"?it''s"?'/) // a quote in a literal is doubled
+  expect(interactiveTaskScript(['wt', "it's"])).toMatch(/-Argument '\/d \/c wt "it''s"'/) // a quote in a literal is doubled
+  expect(interactiveTaskScript(['wt', 'C:\\R&D', 'D:\\my code\\'])).toMatch(/wt "C:\\R&D" "D:\\my code\\\\"'/) // & is quoted, and a last \ can't eat the closing quote
+  // The reason goes out as plain text: an uncaught error from an encoded command is XML.
+  expect(script).toMatch(/\} catch \{\n {2}\[Console\]::Error\.WriteLine\(\$_\.Exception\.Message\)/)
+  expect(script).toMatch(/if \(\$failed\) \{ exit 1 \}$/)
   const launch = desktopLaunchArgv(argv)
   expect(launch.slice(0, 4)).toEqual(['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
   expect(decodeCommand(launch[4])).toBe(script)

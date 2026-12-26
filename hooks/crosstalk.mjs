@@ -993,11 +993,11 @@ async function inServiceSession($) {
 // PowerShell when pwsh is missing; and, from a session with no desktop, started on the person's
 // desktop through a one-shot scheduled task. Returns { argv, place }.
 async function windowsWindow($, cwd, command, sameWindow = false) {
-  const argv = viaCmd(windowArgv(cwd, command, sameWindow, await windowsShell($)));
+  const argv = windowArgv(cwd, command, sameWindow, await windowsShell($));
   if (await inServiceSession($)) {
     return { argv: desktopLaunchArgv(argv), place: "a new terminal window on the desktop (this session has no desktop of its own)", timeoutMs: 60_000 };
   }
-  return { argv, place: sameWindow ? "a new tab of this Windows Terminal window" : undefined };
+  return { argv: viaCmd(argv), place: sameWindow ? "a new tab of this Windows Terminal window" : undefined };
 }
 
 // A program that could not be started used to come back as null and a bare "Couldn't open ...".
