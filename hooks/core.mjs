@@ -490,6 +490,13 @@ export function profileWord(text) {
   return name === "main" ? "default" : name.replace(/^claude-/, "");
 }
 
+// The profile a person named: an exact name among `known` first, as "main", "code" and "claude-x"
+// can be profiles' own names, then profileWord.
+export function namedProfile(text, known) {
+  const exact = String(text ?? "").trim().toLowerCase();
+  return known.includes(exact) ? exact : profileWord(exact);
+}
+
 // Words that mean "the same as this session" where open takes a profile: none at all, or one of these.
 export const HERE_WORDS = ["", "here", "same", "this", "self", "me", "mine"];
 // The word that means "the account of the app window I'm looking at".
@@ -499,9 +506,11 @@ export const WINDOW_WORD = "window";
 // it is this session's own profile, so a "different session" stays on the account the person is
 // using. "window" is the account of the app window this session runs in, which differs from this
 // session's own when it runs in a Terminal-panel tab of another account's window; when that window
-// isn't known, it says so instead of guessing. Returns { profile, why, note } or { error }: `why`
-// says how an unnamed profile was picked, `note` names the other account when the two differ.
-export function chooseOpenProfile(given, caller, window) {
+// isn't known, it says so instead of guessing. `known` are the profiles' names: one typed exactly
+// is that profile, and only another word is read the way people say it (profileWord). Returns
+// { profile, why, note } or { error }: `why` says how an unnamed profile was picked, `note` names
+// the other account when the two differ.
+export function chooseOpenProfile(given, caller, window, known = []) {
   const word = String(given ?? "").trim().toLowerCase();
   if (word === WINDOW_WORD) {
     if (!window) {
@@ -510,7 +519,7 @@ export function chooseOpenProfile(given, caller, window) {
     return { profile: window, why: `the account of the ${window} app window this session runs in`, note: "" };
   }
   if (!HERE_WORDS.includes(word)) {
-    return { profile: profileWord(word), why: "", note: "" };
+    return { profile: namedProfile(word, known), why: "", note: "" };
   }
   const note = window && window !== caller ? ` This session runs in a tab of the ${window} app window: open ${window} (or "window") to use that account instead.` : "";
   return { profile: caller, why: "this session's own profile, as none was named", note };
@@ -559,9 +568,83 @@ export function vscodeLink(ask, scheme = "vscode") {
 // person's own `claude` functions live.
 // With `sameWindow` (this session runs in Windows Terminal) it is a new tab of the window the
 // person is already in (-w 0 is the most recently used one) rather than a window of its own.
-export function windowArgv(cwd, command, sameWindow = false) {
+// `shell` is pwsh (PowerShell 7) only when it is installed; Windows PowerShell always is.
+export function windowArgv(cwd, command, sameWindow = false, shell = "pwsh") {
   const target = sameWindow ? ["-w", "0", "new-tab"] : ["-w", "new"];
-  return ["wt", ...target, "-d", cwd, "pwsh", "-NoExit", "-Command", command];
+  // wt reads a bare ; as "and then another command", so one in the folder or the command is escaped.
+  const escaped = (text) => String(text).replace(/;/g, "\\;");
+  return ["wt", ...target, "-d", escaped(cwd), shell, "-NoExit", "-Command", escaped(command)];
+}
+
+// cmd.exe swaps %NAME% for a variable's value even inside quotes, and on its command line there is
+// no way to escape it, so a window can't be opened in a folder named like that. Says why, or "".
+export function folderProblem(cwd) {
+  const name = /%[^%]+%/.exec(String(cwd))?.[0];
+  return name ? `Couldn't open a terminal window: this folder's path has ${name} in it, which Windows reads as a variable. Rename the folder, or open the session from another one.` : "";
+}
+
+// wt.exe is an App Execution Alias (a zero-byte file in WindowsApps). Claude Code's host runs on
+// Bun, which cannot start such a file itself ("Executable not found in $PATH", even by its full
+// path), but cmd.exe can. The same reason the VS Code command line goes through cmd.exe.
+// The host puts quotes only around an argument with a space, a tab or a quote in it. In any other,
+// cmd.exe would act on its own signs (a folder named R&D would run "D"), so they get a caret.
+export function viaCmd(argv) {
+  return ["cmd.exe", "/d", "/c", ...argv.map((arg) => (/[\s"]/.test(arg) ? arg : arg.replace(/[&|<>^()]/g, "^$&")))];
+}
+
+// A remote shell (SSH), a service or a scheduled job runs in Windows session 0, which has no
+// desktop: Windows Terminal crashes there and a console window dies at once. The person's desktop
+// is another session. A one-shot scheduled task that runs as them, interactive only, starts the
+// program on that desktop. `argv` is the program and its arguments, as they are; cmd.exe starts it,
+// and every argument that isn't a plain word is quoted here. The task is removed afterwards; the
+// script fails, with the reason in plain text, when the program did not start.
+export function interactiveTaskScript(argv) {
+  const quote = (arg) => (/^[\w\-.:\\/=]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"').replace(/\\+$/, "$&$&")}"`);
+  const literal = (text) => `'${String(text).replace(/'/g, "''")}'`;
+  const args = ["/d", "/c", ...argv];
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$ProgressPreference = 'SilentlyContinue'", // else progress is written to stderr, as XML
+    "$name = 'crosstalk-open-' + [guid]::NewGuid().ToString('N').Substring(0, 8)",
+    "$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name",
+    "try {",
+    `  $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ${literal(args.map(quote).join(" "))}`,
+    "  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited",
+    // By default a task doesn't start on a laptop running on battery.
+    "  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries",
+    "  Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null",
+    "  Start-ScheduledTask -TaskName $name",
+    "  for ($i = 0; $i -lt 40; $i++) { Start-Sleep -Milliseconds 250; if ((Get-ScheduledTask -TaskName $name).State -ne 'Running') { break } }",
+    "  Start-Sleep -Seconds 2",
+    "  $result = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult",
+    // 267009: still running. 267011: never ran, as nobody is signed in to run it for.
+    "  if ($result -eq 267011) { throw 'the desktop did not start it. Is anyone signed in at the computer?' }",
+    "  if ($result -ne 0 -and $result -ne 267009) { throw ('the desktop could not start it (task result ' + $result + '). Windows Terminal may be missing.') }",
+    // An uncaught error from an encoded command reaches stderr as XML too, so it is written here.
+    "} catch {",
+    "  [Console]::Error.WriteLine($_.Exception.Message)",
+    "  $failed = $true",
+    "} finally {",
+    "  Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue",
+    "}",
+    "if ($failed) { exit 1 }",
+  ].join("\n");
+}
+
+// powershell.exe -EncodedCommand takes the script as base64 of its UTF-16LE bytes, so no quoting
+// of the script survives to go wrong.
+export function encodedCommand(script) {
+  let bytes = "";
+  for (let i = 0; i < script.length; i++) {
+    const unit = script.charCodeAt(i);
+    bytes += String.fromCharCode(unit & 0xff, unit >> 8);
+  }
+  return btoa(bytes);
+}
+
+// The whole launch for a session that is not on the desktop.
+export function desktopLaunchArgv(argv) {
+  return ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodedCommand(interactiveTaskScript(argv))];
 }
 
 // macOS and Linux. A folder can hold any character, so it goes in single quotes; the command is
@@ -657,18 +740,79 @@ export function parsePercent(word) {
   return Number.isInteger(n) && n >= 1 && n <= 100 ? n : null;
 }
 
-// Where this session stops, and why. `account` is the account-wide point (0 = off); `here` this
-// session's own; `large` { stop, context } for a session with a full context, or null.
+// A stop point as setup.json holds it: a whole number from 0 (off) to 100. Anything else is no setting.
+const isPoint = (n) => Number.isInteger(n) && n >= 0 && n <= 100;
+
+// A profile's own stop point from setup.json: `usageProfiles: { "work": 80, "personal": 0 }`, where
+// 0 is off. null when it has none, or something that isn't a whole number from 0 to 100.
+export function ownStop(setup, profile) {
+  const all = setup?.usageProfiles;
+  const own = all && typeof all === "object" && Object.hasOwn(all, profile) ? all[profile] : null;
+  return isPoint(own) ? own : null;
+}
+
+// The large-session rule from setup.json's usageLarge, or null when it is off. A part that is
+// missing or isn't a percentage has its default.
+export function largeRule(setup) {
+  const { stop, context } = setup?.usageLarge ?? {};
+  if (setup?.usageLarge === false || stop === 0) {
+    return null;
+  }
+  return { stop: isPoint(stop) ? stop : LARGE_STOP, context: isPoint(context) && context > 0 ? context : LARGE_CONTEXT };
+}
+
+// The point every session on a profile stops at (0 = the guard is off), and where it comes from:
+// "environment" (CLAUDE_CROSSTALK_USAGE_STOP, `fromEnv`, null when unset), "own" or "shared".
+export function guardFor(setup, profile, fromEnv = null) {
+  if (fromEnv !== null) {
+    return { percent: fromEnv, from: "environment" };
+  }
+  const own = ownStop(setup, profile);
+  if (own !== null) {
+    return { percent: own, from: "own" };
+  }
+  return { percent: isPoint(setup?.usageStop) ? setup.usageStop : USAGE_STOP, from: "shared" };
+}
+
+export const guardWords = (percent) => (percent > 0 ? `stops at ${percent}%` : "off");
+
+// Where this session stops, and why. `account` is its profile's point (0 = off, which turns the
+// large-session point off too); `here` this session's own; `large` { stop, context } for a
+// session with a full context, or null.
 // why: "here" (set on this session), "large" (its context is full), "account", or "off".
 export function stopPoint({ account, here, large, contextPercent }) {
   if (here > 0) {
     return { percent: here, why: "here" };
   }
+  if (!(account > 0)) {
+    return { percent: 0, why: "off" };
+  }
   const isLarge = large && large.stop > 0 && Number.isFinite(contextPercent) && contextPercent >= large.context;
-  if (isLarge && (!(account > 0) || large.stop < account)) {
+  if (isLarge && large.stop < account) {
     return { percent: large.stop, why: "large" };
   }
-  return account > 0 ? { percent: account, why: "account" } : { percent: 0, why: "off" };
+  return { percent: account, why: "account" };
+}
+
+// setup.json is written by every session, and by other programs, so a save carries only what
+// changed. `base` is the file as it was read, `mine` that with the change, `theirs` the file as it
+// is now: the answer is theirs with the change in it, whatever else they hold.
+export function mergeSetup(base, mine, theirs) {
+  const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const out = { ...theirs };
+  for (const key of new Set([...Object.keys(base), ...Object.keys(mine)])) {
+    if (JSON.stringify(base[key]) === JSON.stringify(mine[key])) {
+      continue;
+    }
+    if (mine[key] === undefined) {
+      delete out[key];
+    } else if (isObject(mine[key]) && isObject(out[key])) {
+      out[key] = mergeSetup(isObject(base[key]) ? base[key] : {}, mine[key], out[key]);
+    } else {
+      out[key] = mine[key];
+    }
+  }
+  return out;
 }
 
 // Whether a window is at or over the point.
@@ -681,8 +825,10 @@ export function flagEnds(flag) {
 }
 
 // A flag stops a session on the same profile, or on the same account when both know theirs.
-export function flagApplies(flag, me, now) {
-  if (!flag || typeof flag !== "object" || now >= flagEnds(flag)) {
+// It counts only at the point this session stops at (`point`, 0 = off) or over it, as the session
+// that wrote it may stop earlier. With the guard off here, none does.
+export function flagApplies(flag, me, now, point = USAGE_STOP) {
+  if (!flag || typeof flag !== "object" || now >= flagEnds(flag) || !(point > 0) || !(flag.percent >= point)) {
     return false;
   }
   return flag.profile === me.profile || Boolean(flag.account && me.account && flag.account === me.account);
@@ -876,14 +1022,14 @@ export function usagePhrase(usage) {
 }
 
 // What /crosstalk usage says about this session's stop point.
-export function stopLine(point, contextPercent) {
+export function stopLine(point, contextPercent, from = "shared") {
   if (point.why === "off") {
-    return "This session doesn't stop for usage (the guard is off).";
+    return "This session doesn't stop for usage: the guard is off for it.";
   }
   const why = {
     here: "set on this session with /crosstalk usage here",
     large: `as its context is ${Math.round(contextPercent)}% full`,
-    account: "the account-wide point",
+    account: { own: "this profile's own point", environment: "set by CLAUDE_CROSSTALK_USAGE_STOP", unread: "the last setting it could read, or the default" }[from] ?? "the shared point",
   }[point.why];
   return `This session stops at ${point.percent}%, ${why}.`;
 }

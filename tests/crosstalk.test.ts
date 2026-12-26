@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import {
   addressOf, frameMessages, isLive, LIVE_MS, mayWake, messageFileName,
   pendingNames, profileName, resolveTarget, SHOW_TEXT, showMessages, toolResultCount, toolUseCount,
-  chooseOpenIn, editorFor, EDITORS, helperInstall, findOpened, isSafeLaunch, launchFor, trustProject, vscodeLink, windowArgv, withLaunchFlags,
+  chooseOpenIn, editorFor, EDITORS, helperInstall, findOpened, folderProblem, guardFor, largeRule, namedProfile, isSafeLaunch, launchFor, mergeSetup, trustProject, vscodeLink, windowArgv, viaCmd, desktopLaunchArgv, encodedCommand, interactiveTaskScript, withLaunchFlags,
   linuxArgv, linuxCandidates, macArgv, parseOpenArgs, shQuote, userShell, whichArgv,
   appDataFolders, appPanelCommand, appTitle, cleanTitle, labelOf, listLine, projectFolderName, transcriptTitle,
   chosenProfile, choiceLabel, flagApplies, flagEnds, FLAG_MS, handoffName, isPaused, moveChoices, NOT_NOW, parsePercent, pausedNote,
@@ -17,6 +17,9 @@ import {
 
 const NOW = 1_000_000
 const rec = (id: string, profile: string, address: string, seenAt = NOW) => ({ id, profile, address, seenAt, cwd: 'x' })
+// wt is started through cmd.exe (the host cannot start the App Execution Alias itself): cmd.exe /d /c wt ...
+const isWt = (a: string[]) => a[0] === 'cmd.exe' && a[3] === 'wt'
+const wtOf = (a: string[]) => a.slice(3)
 
 test('a profile is named from its config folder', async () => {
   expect(profileName(undefined, 'C:\\Users\\me\\.claude', undefined)).toBe('default')
@@ -554,6 +557,35 @@ test('the VS Code link carries any folder whole', async () => {
   expect(windowArgv(cwd, 'claude zai', true)).toEqual(['wt', '-w', '0', 'new-tab', '-d', cwd, 'pwsh', '-NoExit', '-Command', 'claude zai'])
 })
 
+test('a window asks for Windows PowerShell when pwsh is not installed', async () => {
+  expect(windowArgv('C:\\code', 'claude zai', false, 'powershell')).toEqual(['wt', '-w', 'new', '-d', 'C:\\code', 'powershell', '-NoExit', '-Command', 'claude zai'])
+  expect(windowArgv('C:\\code', 'claude zai', true, 'powershell')).toEqual(['wt', '-w', '0', 'new-tab', '-d', 'C:\\code', 'powershell', '-NoExit', '-Command', 'claude zai'])
+})
+
+test('wt is started through cmd.exe, as the host (Bun) cannot start an App Execution Alias itself', async () => {
+  expect(viaCmd(windowArgv('C:\\code', 'claude zai', false, 'powershell'))).toEqual(['cmd.exe', '/d', '/c', 'wt', '-w', 'new', '-d', 'C:\\code', 'powershell', '-NoExit', '-Command', 'claude zai'])
+})
+
+test('a folder name with cmd or wt signs in it reaches the window whole', async () => {
+  // The host quotes an argument only for a space, a tab or a quote; the caret covers the rest.
+  expect(viaCmd(windowArgv('C:\\R&D', 'claude zai'))[7]).toBe('C:\\R^&D')
+  expect(viaCmd(windowArgv('C:\\a(b)^c', 'claude zai'))[7]).toBe('C:\\a^(b^)^^c')
+  expect(viaCmd(windowArgv('C:\\my R&D (x)', 'claude zai'))[7]).toBe('C:\\my R&D (x)')
+  expect(windowArgv('C:\\a;b', 'claude zai')[4]).toBe('C:\\a\\;b') // a bare ; starts a second wt command
+  expect(windowArgv('C:\\code', 'claude; dir').at(-1)).toBe('claude\\; dir')
+})
+
+test('a folder with %NAME% in it is refused, as cmd.exe would swap in the variable', async ($, on) => {
+  expect(folderProblem('C:\\100% done')).toBe('')
+  expect(folderProblem('C:\\a%TEMP%b')).toMatch(/%TEMP%/)
+  const calls: any[] = []
+  fakeDisk(on, { USERPROFILE: 'C:\\home', CLAUDE_CONFIG_DIR: 'C:\\home\\.claude-work', CLAUDE_CROSSTALK_OPEN_IN: 'window', TEST_CWD: 'C:\\a%TEMP%b' }, (e: any) => { calls.push(e.argv); return RAN_OK })
+  await $.session.start(START)
+  expect(await say($, 'open zai')).toMatch(/%TEMP% in it, which Windows reads as a variable/)
+  expect(calls.some(isWt)).toBe(false)
+  expect(calls.some((a) => a.includes('-EncodedCommand'))).toBe(false)
+})
+
 test('the session that opened is the new one of that profile in this folder', async () => {
   const r = (id: string, profile: string, cwd: string, startedAt: number) => ({ id, profile, address: `${profile}/${id}`, cwd, startedAt, seenAt: NOW })
   const records = [r('old', 'zai', 'C:\\code\\proj', NOW - 99_000), r('else', 'zai', 'C:\\other', NOW), r('w', 'work', 'C:\\code\\proj', NOW), r('new', 'zai', 'c:/code/proj/', NOW)]
@@ -663,7 +695,7 @@ test('from the desktop app, open types the launch command into a new Terminal pa
   const ok: any = await $.tool.call({ tool: 'mcp__crosstalk__open', profile: 'team', model: 'sonnet' } as never)
   expect(JSON.stringify(ok)).toMatch(/Opening team \(claude team --model sonnet\) in a new tab of the app's Terminal panel/)
   expect(typed.at(-1)).toMatchObject({ command: "$env:CLAUDE_CODE_FORCE_SESSION_PERSISTENCE = '1'; claude team --model sonnet", cwd: 'C:\\code\\proj', title: 'claude team' })
-  expect(calls.some((a) => a[0] === 'wt' || a.includes('--list-extensions'))).toBe(false) // no window, no editor check
+  expect(calls.some((a) => isWt(a) || a.includes('--list-extensions'))).toBe(false) // no window, no editor check
   refuse = 'The user declined'
   expect(await say($, 'open team hi')).toMatch(/Terminal panel didn't run it: The user declined\. \/crosstalk where window/)
   expect(await say($, 'open-in window')).toMatch(/open in: window/)
@@ -678,7 +710,7 @@ test('open-in app outside the desktop app opens a window, and says why', async (
   await $.session.start(START)
   expect(await say($, 'open-in')).toMatch(/Why a window: this session isn't running in the Claude desktop app/)
   expect(await say($, 'open zai')).toMatch(/new terminal window, as this session isn't running in the Claude desktop app/)
-  expect(calls.some((a) => a[0] === 'wt')).toBe(true)
+  expect(calls.some(isWt)).toBe(true)
 })
 
 test('open-in window opens a terminal window, and the setting is kept', async ($, on) => {
@@ -696,7 +728,83 @@ test('open-in window opens a terminal window, and the setting is kept', async ($
   expect(opened).toMatch(/new terminal window/)
   expect(opened).toMatch(/may stop at the folder-trust screen/) // no zai profile to mark
   expect(calls.some((a) => a.includes('--list-extensions'))).toBe(false)
-  expect(calls.find((a) => a[0] === 'wt')).toEqual(['wt', '-w', 'new', '-d', 'C:\\code\\proj', 'pwsh', '-NoExit', '-Command', 'claude-zai'])
+  expect(calls.find(isWt)).toEqual(['cmd.exe', '/d', '/c', 'wt', '-w', 'new', '-d', 'C:\\code\\proj', 'pwsh', '-NoExit', '-Command', 'claude-zai'])
+})
+
+// powershell.exe -EncodedCommand: base64 of the script's UTF-16LE bytes.
+const decodeCommand = (b64: string) => {
+  const bytes = atob(b64)
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 2) out += String.fromCharCode(bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8))
+  return out
+}
+
+test('a launch from a session with no desktop is a one-shot interactive task that is always removed', async () => {
+  const argv = windowArgv('C:\\my code\\a & b', "claude zai --model opus", false, 'powershell')
+  const script = interactiveTaskScript(argv)
+  expect(script).toMatch(/New-ScheduledTaskAction -Execute 'cmd\.exe' -Argument '\/d \/c wt -w new -d "C:\\my code\\a & b" powershell -NoExit -Command "claude zai --model opus"'/)
+  expect(script).toMatch(/-LogonType Interactive -RunLevel Limited/)
+  expect(script).toMatch(/finally \{\n {2}Unregister-ScheduledTask/)
+  expect(script).toMatch(/-eq 267011\) \{ throw '[^']*Is anyone signed in at the computer\?'/) // only when it never ran
+  expect(script).toMatch(/task result ' \+ \$result \+ '\)\. Windows Terminal may be missing/)
+  expect(script).toMatch(/New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries/)
+  expect(script).toMatch(/Register-ScheduledTask .*-Settings \$settings/)
+  expect(interactiveTaskScript(['wt', "it's"])).toMatch(/-Argument '\/d \/c wt "it''s"'/) // a quote in a literal is doubled
+  expect(interactiveTaskScript(['wt', 'C:\\R&D', 'D:\\my code\\'])).toMatch(/wt "C:\\R&D" "D:\\my code\\\\"'/) // & is quoted, and a last \ can't eat the closing quote
+  // The reason goes out as plain text: an uncaught error from an encoded command is XML.
+  expect(script).toMatch(/\} catch \{\n {2}\[Console\]::Error\.WriteLine\(\$_\.Exception\.Message\)/)
+  expect(script).toMatch(/if \(\$failed\) \{ exit 1 \}$/)
+  const launch = desktopLaunchArgv(argv)
+  expect(launch.slice(0, 4)).toEqual(['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
+  expect(decodeCommand(launch[4])).toBe(script)
+  expect(decodeCommand(encodedCommand('é€ \u{1F600} ok'))).toBe('é€ \u{1F600} ok')
+})
+
+test('from a session with no desktop, open starts the window on the desktop; from one with a desktop, it starts it directly', async ($, on) => {
+  const calls: any[] = []
+  let session = '0'
+  fakeDisk(on, { USERPROFILE: 'C:\\home', CLAUDE_CONFIG_DIR: 'C:\\home\\.claude-work', CLAUDE_CROSSTALK_OPEN_IN: 'window' }, (e: any) => {
+    calls.push(e.argv)
+    return e.argv.includes('(Get-Process -Id $PID).SessionId') ? { ...RAN_OK, stdout: `${session}\r\n` } : RAN_OK
+  })
+  on('clock.sleep', () => ({ value: undefined }))
+  await $.session.start(START)
+  expect(await say($, 'open zai')).toMatch(/new terminal window on the desktop \(this session has no desktop of its own\)/)
+  expect(calls.some(isWt)).toBe(false) // wt is not started from the session that cannot show it
+  const task = calls.find((a) => a.includes('-EncodedCommand'))!
+  expect(task[0]).toBe('powershell.exe')
+  const script = decodeCommand(task[task.length - 1])
+  expect(script).toMatch(/-Argument '\/d \/c wt -w new -d C:\\code\\proj pwsh -NoExit -Command claude-zai'/)
+  expect(script).toMatch(/Register-ScheduledTask/)
+  calls.length = 0
+  session = '1'
+  expect(await say($, 'open zai')).toMatch(/new terminal window/)
+  expect(calls.some((a) => a.includes('-EncodedCommand'))).toBe(false)
+  expect(calls.some(isWt)).toBe(true)
+})
+
+test('a window opens in Windows PowerShell when pwsh is not installed', async ($, on) => {
+  const calls: any[] = []
+  fakeDisk(on, { USERPROFILE: 'C:\\home', CLAUDE_CONFIG_DIR: 'C:\\home\\.claude-work', CLAUDE_CROSSTALK_OPEN_IN: 'window' }, (e: any) => {
+    calls.push(e.argv)
+    return e.argv[3] === 'where' && e.argv[4] === 'pwsh' ? { ...RAN_OK, exitCode: 1 } : RAN_OK // where pwsh finds nothing
+  })
+  on('clock.sleep', () => ({ value: undefined }))
+  await $.session.start(START)
+  expect(await say($, 'open zai')).toMatch(/new terminal window/)
+  expect(calls.find(isWt)).toEqual(['cmd.exe', '/d', '/c', 'wt', '-w', 'new', '-d', 'C:\\code\\proj', 'powershell', '-NoExit', '-Command', 'claude-zai'])
+})
+
+test('a window that cannot be started says why, not just that it could not open', async ($, on) => {
+  fakeDisk(on, { USERPROFILE: 'C:\\home', CLAUDE_CONFIG_DIR: 'C:\\home\\.claude-work', CLAUDE_CROSSTALK_OPEN_IN: 'window' }, (e: any) => {
+    if (isWt(e.argv)) throw new Error('Executable not found in $PATH: "cmd.exe"')
+    return RAN_OK
+  })
+  on('clock.sleep', () => ({ value: undefined }))
+  await $.session.start(START)
+  const said = await say($, 'open zai')
+  expect(said).toMatch(/^Couldn't open a new terminal window: \S/) // a reason follows, never the bare "Couldn't open a new terminal window."
+  expect(said).not.toMatch(/window\.$/)
 })
 
 test('the open tool passes the model and permission mode on, and refuses bypassPermissions', async ($, on) => {
@@ -708,11 +816,11 @@ test('the open tool passes the model and permission mode on, and refuses bypassP
   await $.session.start(START)
   const refused: any = await $.tool.call({ tool: 'mcp__crosstalk__open', profile: 'default', permissionMode: 'bypassPermissions' } as never)
   expect(JSON.stringify(refused)).toMatch(/isn't a permission mode/)
-  expect(calls.some((a) => a[0] === 'wt')).toBe(false)
+  expect(calls.some(isWt)).toBe(false)
   const ok: any = await $.tool.call({ tool: 'mcp__crosstalk__open', profile: 'default', model: 'sonnet', permissionMode: 'plan' } as never)
   expect(JSON.stringify(ok)).toMatch(/Opening default \(claude --model sonnet --permission-mode plan\)/)
   expect(JSON.stringify(ok)).not.toMatch(/trust/)
-  expect(calls.find((a) => a[0] === 'wt')!.at(-1)).toBe('claude --model sonnet --permission-mode plan')
+  expect(calls.find(isWt)!.at(-1)).toBe('claude --model sonnet --permission-mode plan')
   expect(JSON.parse(files.get('C:/home/.claude/.claude.json')).projects['C:/code/proj'].hasTrustDialogAccepted).toBe(true)
   expect(files.get('C:/home/.claude.json')).toBe('{"projects":{"C:/code/proj":{"hasTrustDialogAccepted":true}}}') // already trusted: left as it was
 })
@@ -724,9 +832,9 @@ test('/crosstalk open takes --model and --mode, and says what is wrong with a ba
   await $.session.start(START)
   expect(await say($, 'open zai --fast hi')).toMatch(/Unknown option --fast/)
   expect(await say($, 'open zai --mode bypassPermissions hi')).toMatch(/isn't a permission mode/)
-  expect(calls.some((a) => a[0] === 'wt')).toBe(false)
+  expect(calls.some(isWt)).toBe(false)
   expect(await say($, 'open zai --model opus --mode acceptedits review it')).toMatch(/Opening zai \(claude-zai --model opus --permission-mode acceptEdits\)/)
-  expect(calls.find((a) => a[0] === 'wt')!.at(-1)).toBe('claude-zai --model opus --permission-mode acceptEdits')
+  expect(calls.find(isWt)!.at(-1)).toBe('claude-zai --model opus --permission-mode acceptEdits')
 })
 
 test('a trust mark written over by a running session is put back', async ($, on) => {
@@ -944,7 +1052,8 @@ test("a stop point: this session's own first, then a large context's, then the a
   expect(stopPoint({ account: 93, here: 80, large, contextPercent: 70 })).toEqual({ percent: 80, why: 'here' })
   expect(stopPoint({ account: 80, here: 0, large, contextPercent: 70 })).toEqual({ percent: 80, why: 'account' }) // never later than the account
   expect(stopPoint({ account: 93, here: 0, large: null, contextPercent: 99 })).toEqual({ percent: 93, why: 'account' })
-  expect(stopPoint({ account: 0, here: 0, large: null, contextPercent: 10 })).toEqual({ percent: 0, why: 'off' })
+  expect(stopPoint({ account: 0, here: 0, large, contextPercent: 70 })).toEqual({ percent: 0, why: 'off' }) // off is off for a large context too
+  expect(stopPoint({ account: 0, here: 80, large, contextPercent: 70 })).toEqual({ percent: 80, why: 'here' })
   expect(parsePercent('85%')).toBe(85)
   expect(parsePercent('off')).toBe(0)
   expect(parsePercent('0')).toBe(null)
@@ -957,6 +1066,11 @@ test('a flag stops sessions on its profile or account, until its window resets',
   expect(flagApplies(flag, { profile: 'renamed', account: 'acct-1' }, NOW)).toBe(true)
   expect(flagApplies(flag, { profile: 'team', account: 'acct-2' }, NOW)).toBe(false)
   expect(flagApplies(flag, { profile: 'work' }, NOW + 1000)).toBe(false)
+  expect(flagApplies(flag, { profile: 'work' }, NOW, 0)).toBe(false) // the guard is off here
+  expect(flagApplies(flag, { profile: 'work' }, NOW, 97)).toBe(false) // this session stops later than the one that wrote it
+  expect(flagApplies(flag, { profile: 'work' }, NOW, 85)).toBe(true)
+  expect(flagApplies(flag, { profile: 'renamed', account: 'acct-1' }, NOW, 95)).toBe(false) // stops later than the other profile
+  expect(flagApplies(flag, { profile: 'renamed', account: 'acct-1' }, NOW, 90)).toBe(true)
   expect(flagEnds({ at: NOW })).toBe(NOW + FLAG_MS)
 })
 
@@ -1099,7 +1213,7 @@ test('with a readable transcript the handoff is cut from it: no compaction, one 
   expect(w.asked.length).toBe(1)
   expect(w.asked[0].questions[0].options.length).toBe(2) // team, Not now
   const opened = w.ran.find((argv: string[]) => argv.join(' ').includes('claude team'))
-  expect(opened.slice(0, 4)).toEqual(['wt', '-w', '0', 'new-tab'])
+  expect(wtOf(opened).slice(0, 4)).toEqual(['wt', '-w', '0', 'new-tab'])
 })
 
 test('usageCompact brings the model summary back', async ($, on) => {
@@ -1186,6 +1300,222 @@ test('usage sets the account point, and off turns the guard off', async ($, on) 
   await settle()
   expect(w.compacted.length).toBe(0)
   expect(await say($, 'usage nonsense')).toMatch(/^Usage:/)
+})
+
+// Off is the whole guard: no stop at 86% with a 70% full context, and no stop for another session's flag.
+const OFFS: [string, any, Record<string, string>, string][] = [
+  ['the shared setting', { usageStop: 0 }, {}, 'shared'],
+  ['the environment', { usageProfiles: { work: 90 } }, { CLAUDE_CROSSTALK_USAGE_STOP: 'off' }, 'environment'],
+  ["the profile's own setting", { usageStop: 90, usageProfiles: { work: 0 } }, {}, 'own'],
+]
+for (const [name, setup, env, from] of OFFS) {
+  test(`off in ${name} turns the large-context rule and other sessions' flags off too`, async ($, on) => {
+    const w = guardWorld(on, NOT_NOW, env)
+    w.files.set(`${BOX}/setup.json`, JSON.stringify({ launch: { team: 'claude team' }, ...setup }))
+    w.files.set(`${BOX}/usage/work.json`, JSON.stringify({ profile: 'work', kind: 'five_hour', percent: 95, resetsAt: RESET, at: NOW }))
+    await $.session.start(START)
+    await measure($, 86, 70)
+    await settle()
+    w.files.tick()
+    for (let i = 0; i < 20; i += 1) await settle()
+    expect(w.compacted.length).toBe(0)
+    expect(w.asked.length).toBe(0)
+    const said = await say($, 'usage')
+    expect(said).toContain(`  work: off (${from})`)
+    expect(said).toMatch(/This session doesn't stop for usage/)
+  })
+}
+
+test('with the guard on, the same flag does stop the session', async ($, on) => {
+  const w = guardWorld(on, NOT_NOW)
+  w.files.set(`${BOX}/usage/work.json`, JSON.stringify({ profile: 'work', kind: 'five_hour', percent: 95, resetsAt: RESET, at: NOW }))
+  await $.session.start(START)
+  w.files.tick()
+  expect(await until(() => w.compacted.length === 1)).toBe(true)
+})
+
+test("a profile's own point wins over the shared one, the environment over both", async () => {
+  const setup = { usageStop: 90, usageProfiles: { work: 80, team: 0, odd: 'x', big: 101 } }
+  expect(guardFor({}, 'work')).toEqual({ percent: 93, from: 'shared' })
+  expect(guardFor(setup, 'personal')).toEqual({ percent: 90, from: 'shared' })
+  expect(guardFor(setup, 'work')).toEqual({ percent: 80, from: 'own' })
+  expect(guardFor(setup, 'team')).toEqual({ percent: 0, from: 'own' })
+  expect(guardFor(setup, 'odd')).toEqual({ percent: 90, from: 'shared' }) // not a whole number from 0 to 100
+  expect(guardFor(setup, 'big')).toEqual({ percent: 90, from: 'shared' })
+  expect(guardFor({ usageStop: 150 }, 'work')).toEqual({ percent: 93, from: 'shared' }) // the same for the shared one
+  expect(guardFor({ usageStop: -5 }, 'work')).toEqual({ percent: 93, from: 'shared' })
+  expect(largeRule({})).toEqual({ stop: 85, context: 60 })
+  expect(largeRule({ usageLarge: { stop: 'x', context: 50 } })).toEqual({ stop: 85, context: 50 })
+  expect(largeRule({ usageLarge: { stop: 75, context: 400 } })).toEqual({ stop: 75, context: 60 })
+  expect(largeRule({ usageLarge: false })).toBe(null)
+  expect(guardFor(setup, 'constructor')).toEqual({ percent: 90, from: 'shared' })
+  expect(guardFor(setup, 'work', 95)).toEqual({ percent: 95, from: 'environment' })
+  expect(guardFor(setup, 'work', 0)).toEqual({ percent: 0, from: 'environment' })
+})
+
+test('usage <profile> sets, shows and clears one profile, and keeps what others wrote', async ($, on) => {
+  const w = guardWorld(on, NOT_NOW)
+  const saved = () => JSON.parse(w.files.get(`${BOX}/setup.json`))
+  w.files.set(`${BOX}/setup.json`, JSON.stringify({ launch: { team: 'claude team' }, byAnotherProgram: { keep: 1 }, usageProfiles: { studio: 70 } }))
+  await $.session.start(START)
+  expect(await say($, 'usage team off')).toMatch(/Usage guard on team: off \(own\)\./)
+  expect(await say($, 'usage work 80')).toMatch(/Usage guard on work: stops at 80% \(own\)\./)
+  expect(saved()).toEqual({ launch: { team: 'claude team' }, byAnotherProgram: { keep: 1 }, usageProfiles: { studio: 70, team: 0, work: 80 } })
+  const listed = await say($, 'usage')
+  expect(listed).toMatch(/ {2}work: stops at 80% \(own\)\n/)
+  expect(listed).toMatch(/ {2}team: off \(own\)\n/)
+  expect(listed).toMatch(/ {2}studio: stops at 70% \(own\)\n/)
+  expect(listed).toMatch(/Shared setting: stops at 93%\./)
+  expect(listed).toMatch(/This session stops at 80%, this profile's own point\./)
+  expect(await say($, 'usage 90')).toMatch(/keep it: studio \(stops at 70%\), team \(off\), work \(stops at 80%\)\./)
+  expect(await say($, 'usage work default')).toMatch(/Usage guard on work: stops at 90% \(shared\)\./)
+  expect(saved().usageProfiles).toEqual({ studio: 70, team: 0 })
+  expect(await say($, 'usage nobody 80')).toMatch(/^Usage: .*Profiles: work, /)
+  expect(saved().usageProfiles).toEqual({ studio: 70, team: 0 })
+})
+
+test('a profile called main, code or claude-x is set by its own name, never as another one', async ($, on) => {
+  expect(namedProfile('Main', ['default', 'main'])).toBe('main')
+  expect(namedProfile('main', ['default'])).toBe('default')
+  expect(namedProfile('the studio app', ['studio'])).toBe('studio')
+  const w = guardWorld(on)
+  w.files.set(`${BOX}/setup.json`, JSON.stringify({ launch: { main: 'claude-main', code: 'claude-code', x: 'claude x', 'claude-x': 'claude-claude-x' }, usageProfiles: { default: 90 } }))
+  await $.session.start(START)
+  expect(await say($, 'usage main off')).toMatch(/Usage guard on main: off/)
+  await say($, 'usage code 70')
+  await say($, 'usage claude-x 71')
+  await say($, 'usage claude x 72')
+  expect(JSON.parse(w.files.get(`${BOX}/setup.json`)).usageProfiles).toEqual({ default: 90, main: 0, code: 70, 'claude-x': 71, x: 72 })
+})
+
+test('open, move and the short command start a profile called main, not the default one', async ($, on) => {
+  const calls: any[] = []
+  const files = fakeDisk(on, { USERPROFILE: 'C:\\home', CLAUDE_CONFIG_DIR: 'C:\\home\\.claude-work', CLAUDE_CROSSTALK_OPEN_IN: 'window' }, (e: any) => { calls.push(e.argv); return RAN_OK })
+  on('clock.sleep', () => ({ value: undefined }))
+  files.set('C:/home/.claude-main/settings.json', '{}')
+  await $.session.start(START)
+  for (const typed of ['open main', 'main', 'move main']) {
+    calls.length = 0
+    await say($, typed)
+    expect(await until(() => calls.some(isWt))).toBe(true)
+    expect(calls.find(isWt).at(-1)).toBe('claude-main')
+  }
+})
+
+// A flag at 93% from another session of this profile, and this session set to stop later.
+const LATER: [string, any, Record<string, string>, string][] = [
+  ['its own here point', {}, {}, 'usage here 97'],
+  ['the environment', {}, { CLAUDE_CROSSTALK_USAGE_STOP: '97' }, ''],
+  ["the profile's own setting", { usageProfiles: { work: 97 } }, {}, ''],
+]
+for (const [name, setup, env, typed] of LATER) {
+  test(`a flag from the same profile stops a session only at the point it has from ${name}`, async ($, on) => {
+    const w = guardWorld(on, NOT_NOW, env)
+    const flag = (percent: number) => w.files.set(`${BOX}/usage/work.json`, JSON.stringify({ profile: 'work', kind: 'five_hour', percent, resetsAt: RESET, at: NOW }))
+    w.files.set(`${BOX}/setup.json`, JSON.stringify({ launch: { team: 'claude team' }, ...setup }))
+    await $.session.start(START)
+    if (typed) await say($, typed)
+    flag(93)
+    w.files.tick()
+    for (let i = 0; i < 20; i += 1) await settle()
+    expect(w.compacted.length).toBe(0)
+    // Its own reading counts on from there.
+    await measure($, 97)
+    expect(await until(() => w.compacted.length === 1)).toBe(true)
+  })
+}
+
+test('a session with no reading of its own stops from a flag at its later point', async ($, on) => {
+  const w = guardWorld(on, NOT_NOW)
+  w.files.set(`${BOX}/setup.json`, JSON.stringify({ usageProfiles: { work: 97 } }))
+  w.files.set(`${BOX}/usage/work.json`, JSON.stringify({ profile: 'work', kind: 'five_hour', percent: 97, resetsAt: RESET, at: NOW }))
+  await $.session.start(START)
+  w.files.tick()
+  expect(await until(() => w.compacted.length === 1)).toBe(true)
+})
+
+test('a stopped session still in use keeps its flag up to date, without stopping again', async ($, on) => {
+  const w = guardWorld(on, NOT_NOW)
+  const flagged = () => JSON.parse(w.files.get(`${BOX}/usage/work.json`) ?? '{}').percent
+  await $.session.start(START)
+  await measure($, 93)
+  expect(await until(() => w.asked.length === 1)).toBe(true)
+  await settle()
+  await measure($, 97)
+  expect(await until(() => flagged() === 97)).toBe(true)
+  expect(w.compacted.length).toBe(1)
+})
+
+test('raising the point past what a session was held at lets it go; a smaller raise or a compaction does not', async ($, on) => {
+  const w = guardWorld(on, NOT_NOW)
+  const guard = () => JSON.parse(w.files.get(`${BOX}/sessions/self-1.json`)).guard
+  w.files.set(`${BOX}/setup.json`, JSON.stringify({ launch: { team: 'claude team' }, usageProfiles: { work: 80 } }))
+  await $.session.start(START)
+  await measure($, 81)
+  expect(await until(() => w.asked.length === 1)).toBe(true)
+  await settle()
+  await say($, 'usage work 81')
+  await say($, 'usage here off') // writes the record
+  expect(guard().held.percent).toBe(81)
+  await say($, 'usage work 95')
+  await say($, 'usage here off')
+  expect(guard()).toEqual({ here: 0, handled: [], heldUntil: 0 })
+  // Held by the large-context rule: a smaller context alone doesn't let go, turning the rule off does.
+  await measure($, 86, 70)
+  expect(await until(() => w.asked.length === 2)).toBe(true)
+  await settle()
+  await measure($, 86, 10)
+  await say($, 'usage here off')
+  expect(guard().held.percent).toBe(86)
+  await say($, 'usage large off')
+  await say($, 'usage here off')
+  expect(guard()).toEqual({ here: 0, handled: [], heldUntil: 0 })
+})
+
+test('usage says what a flag means now, and says so when setup.json cannot be read', async ($, on) => {
+  const w = guardWorld(on)
+  const set = (setup: any) => w.files.set(`${BOX}/setup.json`, JSON.stringify(setup))
+  w.files.set(`${BOX}/usage/team.json`, JSON.stringify({ profile: 'team', kind: 'five_hour', percent: 94, resetsAt: RESET, at: NOW }))
+  await $.session.start(START)
+  expect(await say($, 'usage')).toMatch(/team reached 94% of its 5-hour limit; its sessions are held until/)
+  set({ usageProfiles: { team: 97 } })
+  expect(await say($, 'usage')).toMatch(/team reached 94% of its 5-hour limit, below its stop point \(97%\)\./)
+  set({ usageProfiles: { team: 0, work: 0 } })
+  const off = await say($, 'usage')
+  expect(off).toMatch(/team reached 94% of its 5-hour limit; its guard is off\./)
+  expect(off).not.toMatch(/held until/)
+  w.files.set(`${BOX}/setup.json`, '{ broken')
+  for (const typed of ['usage', 'usage team']) {
+    const broken = await say($, typed)
+    expect(broken).toMatch(/setup\.json can't be read as JSON, so the profiles' settings can't be shown\./)
+    expect(broken).not.toMatch(/93%|held until/)
+  }
+})
+
+test('turning the guard off lets go of a session it was holding', async ($, on) => {
+  const w = guardWorld(on, NOT_NOW)
+  await $.session.start(START)
+  await measure($, 94)
+  expect(await until(() => w.asked.length === 1)).toBe(true)
+  await settle()
+  await say($, 'usage work off')
+  await say($, 'usage here off') // writes the record
+  expect(JSON.parse(w.files.get(`${BOX}/sessions/self-1.json`)).guard).toEqual({ here: 0, handled: [], heldUntil: 0 })
+})
+
+test('a save carries only its own change', async () => {
+  const base = { openIn: 'auto', usageProfiles: { work: 80, team: 70 } }
+  const mine = { openIn: 'auto', usageProfiles: { team: 70, personal: 60 } }
+  const theirs = { openIn: 'panel', other: [1], usageProfiles: { work: 80, team: 0, studio: 50 } }
+  expect(mergeSetup(base, mine, theirs)).toEqual({ openIn: 'panel', other: [1], usageProfiles: { team: 0, studio: 50, personal: 60 } })
+})
+
+test("a setup.json that isn't JSON is never overwritten", async ($, on) => {
+  const w = guardWorld(on)
+  w.files.set(`${BOX}/setup.json`, '{ "usageProfiles": { "work": 80 ')
+  await $.session.start(START)
+  expect(await say($, 'usage work 70')).toMatch(/Not saved: .*setup\.json can't be read as JSON/)
+  expect(w.files.get(`${BOX}/setup.json`)).toBe('{ "usageProfiles": { "work": 80 ')
 })
 
 test('move hands a healthy session over at once, and the new one reports back only when blocked or done', async ($, on) => {
@@ -1291,7 +1621,7 @@ test('outside the app no process walk runs, and "window" says it can\'t tell', a
   await $.session.start(START)
   expect(await say($, 'open window')).toMatch(/can't tell which Claude app window/)
   expect(await say($, 'open')).toMatch(/Opening work \(claude-work\) in a new terminal window\. work is this session's own profile/)
-  expect(calls.some((a) => a[0] === 'powershell.exe')).toBe(false)
+  expect(calls.some((a) => a[0] === 'powershell.exe' && !a.includes('(Get-Process -Id $PID).SessionId'))).toBe(false) // the only powershell.exe is the check for a desktop
 })
 
 // ---- Open where you are, shorter commands, notifications that open their own window ----

@@ -17,11 +17,11 @@ import {
   addressOf, frameMessages, isLive, MAX_TEXT, mayWake, messageFileName,
   pendingNames, profileName, resolveTarget, showMessages, toolResultCount, toolUseCount,
   appPanelCommand, chooseOpenIn, DESKTOP_ENTRYPOINT, findOpened, HELPER_ID, isSafeLaunch, launchFor, NOT_IN_APP, OPEN_IN, PERMISSION_MODES, trustProject,
-  vscodeLink, editorFor, EDITOR_CHOICES, helperInstall, windowArgv, withLaunchFlags, parseOpenArgs, macArgv, linuxArgv, linuxCandidates, whichArgv,
+  vscodeLink, editorFor, EDITOR_CHOICES, helperInstall, folderProblem, windowArgv, viaCmd, desktopLaunchArgv, withLaunchFlags, parseOpenArgs, macArgv, linuxArgv, linuxCandidates, whichArgv,
   LINUX_TERMINALS, appDataFolders, appTitle, HOST_SESSION, labelOf, listLine, projectFolderName, transcriptTitle,
-  choiceLabel, chosenProfile, COMPACT_INSTRUCTIONS, flagApplies, flagEnds, handoffName, handoffText, isOver, isPaused, LARGE_CONTEXT, LARGE_STOP,
-  moveChoices, NOT_NOW, parsePercent, pausedNote, resumePrompt, stopLine, stopPoint, stopReason, summaryOf, USAGE_STOP, usagePhrase, windowKey, windowName, worstWindow,
-  chooseOpenProfile, hostWindow, parseParents, PARENTS_SCRIPT, windowNote, profileWord,
+  choiceLabel, chosenProfile, COMPACT_INSTRUCTIONS, flagApplies, flagEnds, handoffName, handoffText, isOver, isPaused, LARGE_CONTEXT, LARGE_STOP, largeRule,
+  guardFor, guardWords, mergeSetup, moveChoices, NOT_NOW, ownStop, parsePercent, pausedNote, resumePrompt, stopLine, stopPoint, stopReason, summaryOf, USAGE_STOP, usagePhrase, windowKey, windowName, worstWindow,
+  chooseOpenProfile, hostWindow, parseParents, PARENTS_SCRIPT, windowNote, namedProfile, profileWord,
   hasConversation, transcriptDigest,
 } from "./core.mjs";
 import {
@@ -87,12 +87,13 @@ let turnEnded = Promise.resolve();
 let endTurn = () => {};
 // Usage guard state. window: the fullest rate-limit window last measured; account/large/launch:
 // the settings; here: this session's own stop point; handled: windows already acted on; isHeld:
-// no wake-ups until heldUntil (the window's reset). here, handled and heldUntil are kept in the
+// no wake-ups until heldUntil (the window's reset); held: { window, percent, context }, what it was
+// held at; flagged: { window, percent } last told to others. here, handled, heldUntil and held are kept in the
 // session's record, so a reload of the mod doesn't stop it twice.
 let usage = freshUsage();
 
 function freshUsage() {
-  return { window: null, contextPercent: undefined, account: USAGE_STOP, large: { stop: LARGE_STOP, context: LARGE_CONTEXT }, launch: [], here: 0, handled: new Set(), isHeld: false, heldUntil: 0, isStopping: false };
+  return { window: null, contextPercent: undefined, account: USAGE_STOP, from: "shared", large: { stop: LARGE_STOP, context: LARGE_CONTEXT }, launch: [], here: 0, handled: new Set(), isHeld: false, heldUntil: 0, held: null, flagged: null, isStopping: false };
 }
 // The app window this session runs in (core hostWindow), looked up once at start: a promise of
 // the name, or "" when it isn't in one or can't be told.
@@ -266,6 +267,17 @@ export function register(on) {
 }
 
 async function crosstalkCommand($, args) {
+  try {
+    return await runCommand($, args);
+  } catch (err) {
+    if (err instanceof SetupError) {
+      return { text: err.message };
+    }
+    throw err;
+  }
+}
+
+async function runCommand($, args) {
   const words = parseWords(args);
   const word = String(words[0] ?? "").toLowerCase();
   if (word === "off" || word === "on") {
@@ -299,7 +311,7 @@ async function crosstalkCommand($, args) {
     return { text: HELP };
   }
   // /crosstalk studio fix the tests: a profile's name where a command would be means open it.
-  if (word !== "" && (await isKnownProfile($, profileWord(word)))) {
+  if (word !== "" && ((await isKnownProfile($, word)) || (await isKnownProfile($, profileWord(word))))) {
     const parts = parseOpenArgs(words);
     if (parts.error) {
       return { text: parts.error };
@@ -335,7 +347,9 @@ const HELP = [
   "/crosstalk setup [yes]  connect your profiles, the editor helper and app-window notifications",
   "/crosstalk add <name>  make a new profile",
   "/crosstalk editor [auto|code|codium], launch <profile> <command>  advanced",
-  "/crosstalk usage, move <profile>  the usage guard",
+  "/crosstalk usage  where each profile stops near a usage limit",
+  "/crosstalk usage [profile] <1-100|off|default>  set it for one profile, or for all without their own",
+  "/crosstalk move <profile>  hand this session to another profile now",
   "/crosstalk off | on  pause or resume",
 ].join("\n");
 
@@ -347,7 +361,7 @@ async function isKnownProfile($, name) {
   if (name === me.profile || name === "default") {
     return true;
   }
-  const setup = await readJson($, `${root}/setup.json`, {});
+  const setup = await readSetup($);
   if (Object.values(setup.names ?? {}).includes(name) || Object.hasOwn(setup.launch ?? {}, name)) {
     return true;
   }
@@ -555,13 +569,61 @@ async function writeShortcuts($, target, rows) {
   await $.fs.write(target.path, next);
 }
 
+// setup.json, shared by every profile's sessions and by other programs (docs/setup-json.md).
+// A missing file is {}. One that can't be read as JSON may be half-written, so it is tried again;
+// after that it is null, and never taken for an empty one.
+const setupBases = new WeakMap(); // each setup handed out, as it was read
+async function loadSetup($) {
+  const path = `${root}/setup.json`;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) {
+      await $.clock.sleep(100).catch(() => {});
+    }
+    let text;
+    try {
+      text = await $.fs.read(path);
+    } catch {
+      if (!(await $.fs.exists(path).catch(() => false))) {
+        text = "{}";
+      }
+    }
+    try {
+      const setup = JSON.parse(text.replace(/^\uFEFF/, ""));
+      if (setup && typeof setup === "object" && !Array.isArray(setup)) {
+        setupBases.set(setup, JSON.parse(JSON.stringify(setup)));
+        return setup;
+      }
+    } catch {
+      // half-written, or not JSON
+    }
+  }
+  return null;
+}
+
+const readSetup = async ($) => (await loadSetup($)) ?? {};
+
+// Saves what was changed in `setup` since readSetup gave it, into the file as it is now, then looks
+// that it is there: another writer may have saved over it in between.
+class SetupError extends Error {}
 async function saveSetup($, setup) {
-  await $.fs.write(`${root}/setup.json`, JSON.stringify(setup, null, 2));
+  const base = setupBases.get(setup) ?? {};
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const now = await loadSetup($);
+    if (!now) {
+      throw new SetupError(`Not saved: ${root}/setup.json can't be read as JSON. Fix it, or delete it to start from the defaults.`);
+    }
+    await $.fs.write(`${root}/setup.json`, JSON.stringify(mergeSetup(base, setup, now), null, 2));
+    const saved = await loadSetup($);
+    if (saved && JSON.stringify(mergeSetup(base, setup, saved)) === JSON.stringify(saved)) {
+      return;
+    }
+  }
+  throw new SetupError(`Not saved: another program keeps changing ${root}/setup.json. Try again.`);
 }
 
 async function setupCommand($, words) {
   const pc = await computer($);
-  const setup = await readJson($, `${root}/setup.json`, {});
+  const setup = await readSetup($);
   const verb = String(words[0] ?? "").toLowerCase();
   const preview = async (first = "") => {
     const s = await survey($, pc, setup);
@@ -612,6 +674,11 @@ async function setupCommand($, words) {
       return `Another profile is already called ${name}.`;
     }
     setup.names = { ...setup.names, [p.folder]: name };
+    // Its usage setting goes with it. The old name keeps its own, as sessions already running use it.
+    const own = ownStop(setup, p.name);
+    if (own !== null) {
+      setup.usageProfiles = { ...setup.usageProfiles, [name]: own };
+    }
     await saveSetup($, setup);
     return preview(`${p.name} is now ${name}, from the next time a session starts on it.`);
   }
@@ -678,7 +745,7 @@ async function addProfile($, name) {
   if (((await listFolder($, folder)) ?? []).length) {
     return `${tilde(folder, pc.home)} is already there. /crosstalk setup shows what it would do with it.`;
   }
-  const setup = await readJson($, `${root}/setup.json`, {});
+  const setup = await readSetup($);
   if ((await survey($, pc, setup)).profiles.some((p) => p.name === name)) {
     return `Another profile is already called ${name}. Pick another name.`;
   }
@@ -760,7 +827,7 @@ function describeOpening(r, pluginRoot) {
 }
 
 async function openInCommand($, value) {
-  const setup = await readJson($, `${root}/setup.json`, {});
+  const setup = await readSetup($);
   if (value === "") {
     const fromEnv = await $.env.get("CLAUDE_CROSSTALK_OPEN_IN");
     const now = describeOpening(await resolveOpening($, await computer($), setup), $.plugin.root);
@@ -776,7 +843,7 @@ async function openInCommand($, value) {
 
 // Which editor the tab opens in: auto spots VS Code or VSCodium from this session's terminal.
 async function editorCommand($, value) {
-  const setup = await readJson($, `${root}/setup.json`, {});
+  const setup = await readSetup($);
   const fromEnv = await $.env.get("CLAUDE_CROSSTALK_EDITOR");
   const wins = fromEnv ? ` (CLAUDE_CROSSTALK_EDITOR=${fromEnv} wins)` : "";
   if (value === "") {
@@ -796,7 +863,7 @@ async function editorCommand($, value) {
 }
 
 async function launchCommand($, profile, command) {
-  const setup = await readJson($, `${root}/setup.json`, {});
+  const setup = await readSetup($);
   if (!PROFILE_WORD.test(profile)) {
     const saved = Object.entries(setup.launch ?? {}).map(([p, c]) => `${p}: ${c}`).join(", ");
     return `Usage: /crosstalk launch <profile> <command>, such as /crosstalk launch zai claude zai.${saved ? ` Saved: ${saved}.` : ""}`;
@@ -872,7 +939,10 @@ function parsesAsObject(text) {
 // its model and permission mode. Returns { text } at once, or { error }.
 async function openSession($, given, message, opts = {}) {
   const window = await windowLookup;
-  const picked = chooseOpenProfile(given, me.profile, window);
+  const word = String(given ?? "").trim().toLowerCase();
+  // The names are looked up only for a word that would be read as another one, such as "main".
+  const known = profileWord(word) === word ? [] : await profileNames($, await readSetup($));
+  const picked = chooseOpenProfile(word, me.profile, window, known);
   if (picked.error) {
     return { error: picked.error };
   }
@@ -880,7 +950,7 @@ async function openSession($, given, message, opts = {}) {
   if (!PROFILE_WORD.test(profile)) {
     return { error: "Usage: /crosstalk open [profile] [--model <model>] [--mode <permission mode>] [first message], such as /crosstalk open zai --mode plan say hello. With no profile it opens this session's own; \"window\" opens the account of the app window it runs in." };
   }
-  const setup = await readJson($, `${root}/setup.json`, {});
+  const setup = await readSetup($);
   const flagged = withLaunchFlags(launchFor(profile, setup), opts);
   if (flagged.error) {
     return { error: flagged.error };
@@ -930,14 +1000,12 @@ async function openSession($, given, message, opts = {}) {
     place = `a new ${editor.label} terminal`;
     ran = await runCode($, pc, editor, ["--open-url", vscodeLink({ name: `claude ${profile}`, cwd: openFolder ?? me.cwd, cmd: command }, editor.scheme)]);
   } else {
-    const opener = pc.isWindows
-      ? { argv: windowArgv(openFolder ?? me.cwd, command, resolved.inWt), place: resolved.inWt ? "a new tab of this Windows Terminal window" : undefined }
-      : await unixWindow($, command);
+    const opener = pc.isWindows ? await windowsWindow($, openFolder ?? me.cwd, command, resolved.inWt) : await unixWindow($, command);
     if (opener.error) {
       return { error: opener.error };
     }
     place = opener.place ?? place;
-    ran = await $.process.run(opener.argv, { timeoutMs: opener.timeoutMs ?? 30_000 }).catch(() => null);
+    ran = await keepError($.process.run(opener.argv, { timeoutMs: opener.timeoutMs ?? 30_000 }));
     if (opener.isMac && ran && ran.exitCode !== 0 && /-1743|not authori[sz]ed/i.test(ran.stderr ?? "")) {
       return { error: "macOS didn't let Crosstalk control Terminal. Allow it in System Settings > Privacy & Security > Automation, under the app this session runs in, then try again." };
     }
@@ -978,13 +1046,47 @@ async function openInApp($, profile, command) {
   return {};
 }
 
+// pwsh (PowerShell 7) when it is installed, else Windows PowerShell, which every Windows has. A
+// window that asks for pwsh on a computer without it opens, shows an error and closes.
+async function windowsShell($) {
+  const found = await $.process.run(["cmd.exe", "/d", "/c", "where", "pwsh"], { timeoutMs: 10_000 }).catch(() => null);
+  return found && found.exitCode === 0 ? "pwsh" : "powershell";
+}
+
+// True when this host runs in Windows session 0 (SSH, a service): no window can appear there.
+async function inServiceSession($) {
+  const ran = await $.process.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "(Get-Process -Id $PID).SessionId"], { timeoutMs: 20_000 }).catch(() => null);
+  return Boolean(ran && ran.exitCode === 0 && String(ran.stdout ?? "").trim() === "0");
+}
+
+// The Windows terminal window for a session: Windows Terminal through cmd.exe, in Windows
+// PowerShell when pwsh is missing; and, from a session with no desktop, started on the person's
+// desktop through a one-shot scheduled task. Returns { argv, place }.
+async function windowsWindow($, cwd, command, sameWindow = false) {
+  const problem = folderProblem(cwd);
+  if (problem) {
+    return { error: problem };
+  }
+  const argv = windowArgv(cwd, command, sameWindow, await windowsShell($));
+  if (await inServiceSession($)) {
+    return { argv: desktopLaunchArgv(argv), place: "a new terminal window on the desktop (this session has no desktop of its own)", timeoutMs: 60_000 };
+  }
+  return { argv: viaCmd(argv), place: sameWindow ? "a new tab of this Windows Terminal window" : undefined };
+}
+
+// A program that could not be started used to come back as null and a bare "Couldn't open ...".
+// Keep the reason, so the message says what went wrong.
+function keepError(run) {
+  return run.catch((err) => ({ exitCode: -1, stderr: String(err?.message ?? err) }));
+}
+
 // A terminal for the Copilot attach viewer (`command`, a shell line the Copilot module built), in
 // `cwd`. In the desktop app it is a Terminal-panel tab, through the app's own tool (the app asks
 // the person to approve the command); else, or when that fails or open-in is window, a terminal
 // window. Returns { place } or { error }.
 async function openViewer($, command, cwd, title) {
   const pc = await computer($);
-  const setup = await readJson($, `${root}/setup.json`, {});
+  const setup = await readSetup($);
   const wanted = String((await $.env.get("CLAUDE_CROSSTALK_OPEN_IN")) || setup.openIn || "auto").toLowerCase();
   const inApp = (await $.env.get("CLAUDE_CODE_ENTRYPOINT")) === DESKTOP_ENTRYPOINT;
   let fellBack = "";
@@ -999,12 +1101,12 @@ async function openViewer($, command, cwd, title) {
       fellBack = ` (the Terminal panel couldn't be reached: ${String(err?.message ?? err).slice(0, 200)})`;
     }
   }
-  const opener = pc.isWindows ? { argv: windowArgv(cwd, command) } : await unixWindow($, command, cwd);
+  const opener = pc.isWindows ? await windowsWindow($, cwd, command) : await unixWindow($, command, cwd);
   if (opener.error) {
     return { error: opener.error };
   }
   const place = opener.place ?? "a new terminal window";
-  const ran = await $.process.run(opener.argv, { timeoutMs: opener.timeoutMs ?? 30_000 }).catch(() => null);
+  const ran = await keepError($.process.run(opener.argv, { timeoutMs: opener.timeoutMs ?? 30_000 }));
   if (!ran || ran.exitCode !== 0) {
     return { error: `Couldn't open ${place}${ran?.stderr ? `: ${ran.stderr.trim().slice(0, 200)}` : "."}${fellBack}` };
   }
@@ -1198,7 +1300,7 @@ async function startUp($) {
   const wanted = Number(await $.env.get("CLAUDE_CROSSTALK_WAKE_LIMIT"));
   limit = wanted > 0 ? wanted : 25;
   const config = await $.env.get("CLAUDE_CONFIG_DIR");
-  const given = (await $.env.get("CLAUDE_CROSSTALK_NAME")) || savedName(await readJson($, `${root}/setup.json`, {}), config || `${home}/.claude`);
+  const given = (await $.env.get("CLAUDE_CROSSTALK_NAME")) || savedName(await readSetup($), config || `${home}/.claude`);
   const profile = profileName(given, config, $.plugin.root);
   const id = await $.session.id();
   const cwd = await $.session.cwd();
@@ -1225,6 +1327,7 @@ async function startUp($) {
     usage.handled = new Set(Array.isArray(kept.handled) ? kept.handled : []);
     usage.heldUntil = Number(kept.heldUntil) || 0;
     usage.isHeld = usage.heldUntil > (await $.clock.now());
+    usage.held = usage.isHeld && Number.isFinite(kept.held?.percent) ? kept.held : null;
   }
   await loadGuard($);
   await beat($);
@@ -1257,7 +1360,7 @@ async function startUp($) {
   });
   await $.tool.register({
     name: "crosstalk",
-    description: "Run a /crosstalk command. `args` is everything after /crosstalk: empty shows who Crosstalk can reach; or <profile> [message], open <profile> [message], to <who> <message>, where|open-in [place], setup, add <profile>, editor [name], usage, move <profile>, launch <profile> [message], on, off, help.",
+    description: "Run a /crosstalk command. `args` is everything after /crosstalk: empty shows who Crosstalk can reach; or <profile> [message], open <profile> [message], to <who> <message>, where|open-in [place], setup, add <profile>, editor [name], usage [profile] [1-100|off|default], move <profile>, launch <profile> [message], on, off, help.",
     inputSchema: { type: "object", properties: { args: { type: "string", description: "Everything after /crosstalk, e.g. \"help\" or \"to studio/test-61dd hello\"" } }, required: ["args"] },
     isDeferred: false,
   });
@@ -1283,7 +1386,7 @@ async function beat($, extra = {}) {
     await loadGuard($).catch(() => {});
   }
   me.usage = usageRecord();
-  me.guard = { here: usage.here, handled: [...usage.handled], heldUntil: usage.heldUntil };
+  me.guard = { here: usage.here, handled: [...usage.handled], heldUntil: usage.heldUntil, held: usage.held ?? undefined };
   await $.fs.write(`${root}/sessions/${me.id}.json`, JSON.stringify({ ...me, seenAt: await $.clock.now(), ...extra }));
 }
 
@@ -1462,6 +1565,7 @@ async function poll($) {
   await checkFlags($).catch(() => {});
   if (usage.isHeld && (await $.clock.now()) >= usage.heldUntil) {
     usage.isHeld = false;
+    usage.held = null;
   }
   if (isOff || isBusy || isPolling || usage.isHeld || usage.isStopping) {
     return;
@@ -1503,18 +1607,43 @@ async function prune($) {
 // ---- Usage guard ----
 
 // Where this session stops now: its own point, the large-session point, or the account's.
-function currentPoint() {
-  return stopPoint({ account: usage.account, here: usage.here, large: usage.large, contextPercent: usage.contextPercent });
+function currentPoint(contextPercent = usage.contextPercent) {
+  return stopPoint({ account: usage.account, here: usage.here, large: usage.large, contextPercent });
 }
 
-// The settings: CLAUDE_CROSSTALK_USAGE_STOP wins over setup.json's usageStop (0 = off).
+// The settings: CLAUDE_CROSSTALK_USAGE_STOP, then this profile's own point in setup.json, then the
+// shared one (0 = off). While the file can't be read, what was last read stays.
 async function loadGuard($) {
-  const setup = await readJson($, `${root}/setup.json`, {});
+  const read = await loadSetup($);
   const fromEnv = parsePercent(await $.env.get("CLAUDE_CROSSTALK_USAGE_STOP"));
-  usage.account = fromEnv ?? (Number.isInteger(setup.usageStop) ? setup.usageStop : USAGE_STOP);
-  usage.large = setup.usageLarge === false ? null : { stop: setup.usageLarge?.stop ?? LARGE_STOP, context: setup.usageLarge?.context ?? LARGE_CONTEXT };
-  usage.launch = Object.keys(setup.launch ?? {});
-  return { setup, fromEnv };
+  const setup = read ?? {};
+  if (read || fromEnv !== null) {
+    const guard = guardFor(setup, me.profile, fromEnv);
+    usage.account = guard.percent;
+    usage.from = guard.from;
+  }
+  if (read) {
+    usage.large = largeRule(setup);
+    usage.launch = Object.keys(setup.launch ?? {});
+  }
+  releaseIfAllowed();
+  return { setup, fromEnv, isUnread: !read };
+}
+
+// The guard was turned off, or the point raised past what this session was held at: let go, and let
+// it act again at the new point. The context counts as it was when the session was held, so only a
+// changed setting lets go, not a compaction or a reload.
+function releaseIfAllowed() {
+  if (usage.isStopping) {
+    return;
+  }
+  const isOffHere = currentPoint().percent === 0;
+  if (isOffHere || (usage.held && currentPoint(usage.held.context ?? null).percent > usage.held.percent)) {
+    usage.isHeld = false;
+    usage.heldUntil = 0;
+    usage.held = null;
+    usage.handled.clear();
+  }
 }
 
 // What this session's record says about its usage, for the move picker, list and send.
@@ -1537,14 +1666,31 @@ async function readFlags($) {
 // on the account is told, through a flag; a session's own lower point stops it alone.
 async function checkUsage($) {
   const w = usage.window;
-  if (!isOver(w, currentPoint().percent) || usage.handled.has(windowKey(w)) || usage.isStopping) {
+  const key = windowKey(w);
+  if (w && usage.held?.window === key && w.percentUsed > usage.held.percent) {
+    usage.held.percent = w.percentUsed;
+  }
+  const isDue = () => isOver(w, currentPoint().percent) && !usage.handled.has(key) && !usage.isStopping;
+  // Still used after its stop: the flag follows the usage up, as a session with a later point and no
+  // reading of its own has only the flag to go by.
+  const isNews = () => isOver(w, usage.account) && usage.handled.has(key) && !(usage.flagged?.window === key && Math.floor(w.percentUsed) <= Math.floor(usage.flagged.percent));
+  if (!isDue() && !isNews()) {
+    return;
+  }
+  // The settings are read every 15 seconds: look again before acting, as they may have changed.
+  await loadGuard($);
+  const isStop = isDue();
+  if (!isStop && !isNews()) {
     return;
   }
   if (isOver(w, usage.account)) {
+    usage.flagged = { window: key, percent: w.percentUsed };
     const flag = { profile: me.profile, account: me.account, kind: w.kind, percent: w.percentUsed, resetsAt: w.resetsAt, at: await $.clock.now(), by: me.address };
     await $.fs.write(`${root}/usage/${me.profile}.json`, JSON.stringify(flag, null, 2));
   }
-  await stopForUsage($, { window: w });
+  if (isStop) {
+    await stopForUsage($, { window: w });
+  }
 }
 
 // Every poll: a flag for this profile or account stops this session too, once per window.
@@ -1553,8 +1699,14 @@ async function checkFlags($) {
     return;
   }
   const now = await $.clock.now();
-  const flag = (await readFlags($)).find((f) => flagApplies(f, me, now) && !usage.handled.has(windowKey(f)));
-  if (flag) {
+  const find = (flags) => flags.find((f) => flagApplies(f, me, now, currentPoint().percent) && !usage.handled.has(windowKey(f)));
+  const flags = await readFlags($);
+  if (!find(flags)) {
+    return;
+  }
+  await loadGuard($);
+  const flag = find(flags);
+  if (flag && !usage.isStopping) {
     void stopForUsage($, { window: { kind: flag.kind, percentUsed: flag.percent, resetsAt: flag.resetsAt }, flagAt: flag.at }).catch(() => {});
   }
 }
@@ -1571,6 +1723,7 @@ async function stopForUsage($, stop) {
     if (stop.window) {
       usage.handled.add(windowKey(stop.window));
       usage.isHeld = true;
+      usage.held = { window: windowKey(stop.window), percent: stop.window.percentUsed, context: usage.contextPercent };
       usage.heldUntil = flagEnds({ resetsAt: stop.window.resetsAt, at: stop.flagAt ?? started });
     }
     await beat($).catch(() => {});
@@ -1584,7 +1737,7 @@ async function stopForUsage($, stop) {
     // Build choice: a model-written summary costs a request on the account that is nearly spent,
     // and often fails there. The handoff is cut from the transcript here instead, for free. The
     // summary is made only when setup.json has usageCompact: true, or the transcript can't be read.
-    const setup = await readJson($, `${root}/setup.json`, {});
+    const setup = await readSetup($);
     const transcriptText = titling?.transcript ? await readText($, titling.transcript) : null;
     const isEmpty = transcriptText !== null && !hasConversation(transcriptText);
     const digest = transcriptText && !isEmpty ? transcriptDigest(transcriptText) : "";
@@ -1662,9 +1815,56 @@ async function moveCommand($, profile) {
   return `Moving this session to ${profile}: compacting it first, then opening ${profile} on the handoff.`;
 }
 
+// Every profile found on this computer, this session's first, then those only known from a running
+// session, a launch command or a setting of their own.
+async function profileNames($, setup) {
+  const { profiles } = await survey($, await computer($), setup);
+  const now = await $.clock.now();
+  const live = (await readSessions($)).filter((r) => isLive(r, now)).map((r) => r.profile);
+  return [...new Set([me.profile, ...profiles.map((p) => p.name), ...live, ...Object.keys(setup.launch ?? {}), ...Object.keys(setup.usageProfiles ?? {}).filter((p) => ownStop(setup, p) !== null)])];
+}
+
+// "stops at 80% (own)". Only this session's environment can be seen, so it counts for its profile.
+function guardState(setup, profile, fromEnv) {
+  const { percent, from } = guardFor(setup, profile, profile === me.profile ? fromEnv : null);
+  return `${guardWords(percent)} (${from})`;
+}
+
+// /crosstalk usage <profile> [<1-100|off|default>]: a profile's own setting, over the shared one.
+async function usageOfProfile($, words, { setup, fromEnv, isUnread }) {
+  const help = "Usage: /crosstalk usage [<1-100|off> | <profile> <1-100|off|default> | here <n|off> | large <n|off> [context %]].";
+  const last = String(words.at(-1)).toLowerCase();
+  const n = words.length > 1 ? parsePercent(last) : null;
+  const isChange = words.length > 1 && (n !== null || last === "default");
+  const names = await profileNames($, setup);
+  const profile = namedProfile((isChange ? words.slice(0, -1) : words).join(" "), names);
+  if (isUnread && !isChange) {
+    return unreadNote();
+  }
+  if (!names.includes(profile)) {
+    return `${help} Profiles: ${names.join(", ")}.`;
+  }
+  if (isChange) {
+    const own = { ...setup.usageProfiles };
+    if (n === null) {
+      delete own[profile];
+    } else {
+      own[profile] = n;
+    }
+    setup.usageProfiles = own;
+    await saveSetup($, setup);
+    await loadGuard($);
+  }
+  const wins = isChange && fromEnv !== null && profile === me.profile ? ` CLAUDE_CROSSTALK_USAGE_STOP=${fromEnv || "off"} still wins in sessions that have it.` : "";
+  return `Usage guard on ${profile}: ${guardState(setup, profile, isChange ? null : fromEnv)}.${isChange ? " Its running sessions pick that up within 15 seconds." : ""}${wins}`;
+}
+
+const unreadNote = () => `${root}/setup.json can't be read as JSON, so the profiles' settings can't be shown.`;
+
 async function usageCommand($, words) {
   const verb = String(words[0] ?? "").toLowerCase();
-  const { setup, fromEnv } = await loadGuard($);
+  const guard = await loadGuard($);
+  const { setup, fromEnv, isUnread } = guard;
   if (verb === "here") {
     const n = parsePercent(words[1]);
     if (n === null) {
@@ -1677,31 +1877,38 @@ async function usageCommand($, words) {
   }
   if (verb === "large") {
     const n = parsePercent(words[1]);
-    const context = words[2] === undefined ? (setup.usageLarge?.context ?? LARGE_CONTEXT) : parsePercent(words[2]);
+    const context = words[2] === undefined ? (largeRule(setup)?.context ?? LARGE_CONTEXT) : parsePercent(words[2]);
     if (n === null || !context) {
       return `Usage: /crosstalk usage large <1-100|off> [context %]: a session whose context is that full (default ${LARGE_CONTEXT}%) stops at that point instead.`;
     }
     setup.usageLarge = n ? { stop: n, context } : false;
     await saveSetup($, setup);
     await loadGuard($);
-    return n ? `A session whose context is ${context}% full or more stops at ${n}%.` : "Large sessions stop at the account's point, like the rest.";
+    const isIdle = n && usage.account === 0 ? " The guard is off for this profile, so that does nothing here until it is on." : "";
+    return (n ? `A session whose context is ${context}% full or more stops at ${n}%.` : "Large sessions stop at their profile's point, like the rest.") + isIdle;
   }
   if (verb !== "") {
     const n = parsePercent(verb);
-    if (n === null) {
-      return "Usage: /crosstalk usage [<1-100|off> | here <n|off> | large <n|off> [context %]].";
+    if (n === null || words.length > 1) {
+      return usageOfProfile($, words, guard);
     }
     setup.usageStop = n;
     await saveSetup($, setup);
     await loadGuard($);
-    const wins = fromEnv !== null ? ` CLAUDE_CROSSTALK_USAGE_STOP=${fromEnv} still wins in sessions that have it.` : "";
-    return (n ? `Every session on an account stops at ${n}% of a usage limit.` : "The usage guard is off.") + wins;
+    const wins = fromEnv !== null ? ` CLAUDE_CROSSTALK_USAGE_STOP=${fromEnv || "off"} still wins in sessions that have it.` : "";
+    const own = Object.keys(setup.usageProfiles ?? {}).filter((p) => ownStop(setup, p) !== null).map((p) => `${p} (${guardWords(ownStop(setup, p))})`);
+    const keep = own.length ? ` Profiles with their own setting keep it: ${own.join(", ")}.` : "";
+    return (n ? `Every session on an account stops at ${n}% of a usage limit.` : "The usage guard is off.") + keep + wins;
   }
   const now = await $.clock.now();
   const lines = [
-    usage.account ? `Account stop point: ${usage.account}%${fromEnv !== null ? " (CLAUDE_CROSSTALK_USAGE_STOP)" : ""}.` : "Account stop point: off.",
-    usage.large ? `Large sessions: stop at ${usage.large.stop}% once their context is ${usage.large.context}% full.` : "Large sessions: no earlier point.",
-    stopLine(currentPoint(), usage.contextPercent),
+    ...(isUnread ? [unreadNote()] : [
+      "Usage guard, by profile:",
+      ...(await profileNames($, setup)).map((p) => `  ${p}: ${guardState(setup, p, fromEnv)}`),
+      `Shared setting: ${guardWords(guardFor(setup, "").percent)}.`,
+    ]),
+    usage.large ? `Large sessions: stop at ${usage.large.stop}% once their context is ${usage.large.context}% full, where the guard is on.` : "Large sessions: no earlier point.",
+    stopLine(currentPoint(), usage.contextPercent, isUnread && fromEnv === null ? "unread" : usage.from),
     `This session: ${usagePhrase(usageRecord()) || "no reading yet (none off a subscription, or before the first response)"}.`,
   ];
   const others = (await readSessions($)).filter((r) => r.id !== me.id && isLive(r, now) && Number.isFinite(r.usage?.percent));
@@ -1709,7 +1916,10 @@ async function usageCommand($, words) {
     lines.push(`  ${labelOf(r)}: ${Math.round(r.usage.percent)}% of its ${windowName(r.usage.kind)}${isPaused(r) ? ", paused" : ""}`);
   }
   for (const f of (await readFlags($)).filter((f) => now < flagEnds(f))) {
-    lines.push(`  ${f.profile} reached ${Math.round(f.percent)}% of its ${windowName(f.kind)}; its sessions are held until ${new Date(flagEnds(f)).toISOString()}.`);
+    const reached = `  ${f.profile} reached ${Math.round(f.percent)}% of its ${windowName(f.kind)}`;
+    const point = guardFor(setup, f.profile, f.profile === me.profile ? fromEnv : null).percent;
+    const held = `; its sessions are held until ${new Date(flagEnds(f)).toISOString()}`;
+    lines.push(`${reached}${isUnread ? "" : point === 0 ? "; its guard is off" : f.percent >= point ? held : `, below its stop point (${point}%)`}.`);
   }
   return lines.join("\n");
 }

@@ -361,12 +361,21 @@ const skinsBand = () => ({
   ],
 })
 const QUOTA_ANSWER = JSON.stringify({ copilot_plan: 'business', quota_reset_date: '2026-12-01', quota_snapshots: { premium_interactions: { credits_used: 5642, entitlement: 50000, quota_remaining: 44358, percent_remaining: 88.7, unlimited: false } } })
+const keyed = (node: any, key: string): any => {
+  if (Array.isArray(node)) return node.map((n) => keyed(n, key)).find(Boolean)
+  if (!node || typeof node !== 'object') return undefined
+  return node.props?.key === key ? node : keyed(node.children, key)
+}
 const mountBand = ($: any, surface: string) => $.ui.mount({
   plugin: 'crosstalk', component: 'AbovePrompt', requestId: 'band', surface, viewport: { columns: 140, rows: 30 },
   props: { hasSurvey: false, isWorking: false, maxRows: 6, bodyColumns: 140, scroll: { offset: 0, bodyRows: 6 }, view: {} },
 } as never)
 
-test('the copilot ring joins the skins meters, after them, with no label in front', async ($, on) => {
+// Newer Claude Code versions hand a mod only its own drawing above the prompt and stack the others'
+// themselves, so the ring gets a row of its own there; older ones let it join the skins row. These
+// hold on both: everything is drawn, and nothing of skins' is lost. (Joining the row is tested on
+// its own in copilot-meter.test.ts.)
+test('the copilot ring is drawn with the skins meters, with no label in front', async ($, on) => {
   const { files } = computer(on)
   files.gh = QUOTA_ANSWER
   on('ui.render', () => skinsBand())
@@ -377,11 +386,10 @@ test('the copilot ring joins the skins meters, after them, with no label in fron
   expect(await desktop.find({ type: 'Text', text: '42% context' })).toBeDefined()
   expect(await desktop.find({ type: 'Svg' })).toBeDefined()
   await desktop.unmount()
-  // The terminal draws Svg as nothing, so it gets block meters, skins' own redrawn to match.
+  // The terminal draws Svg as nothing, so it gets a block meter.
   const terminal = await mountBand($, 'terminal')
   expect(await terminal.find({ type: 'Text', text: '█░░░░░░░' })).toBeDefined()
-  expect(await terminal.find({ type: 'Text', text: '███░░░░░' })).toBeDefined()
-  expect(await terminal.find({ type: 'Text', text: '▰▰▰▱▱▱▱▱' })).toBeUndefined()
+  expect(await terminal.find({ type: 'Text', text: '42% context' })).toBeDefined()
   expect(await terminal.find({ type: 'Text', text: ' 11% gh · default · reset 1 Dec' })).toBeDefined()
   await terminal.unmount()
 })
@@ -396,16 +404,13 @@ test('the copilot task sits on its own row under the rings, never beside Compact
   for (const surface of ['desktop', 'terminal']) {
     const m = await mountBand($, surface)
     expect(await m.find({ type: 'Text', text: '✓' })).toBeDefined()
-    // [band, task row]: the band (rings row with Compact) holds no task piece.
-    const outer: any = await m.find({ type: 'Box', props: { flexDirection: 'column' } } as never)
-    expect(outer.children).toHaveLength(2)
-    const [band, taskRow] = outer.children.map((c: unknown) => JSON.stringify(c))
-    expect(band).toContain('Compact')
-    expect(band).toContain('42% context')
-    expect(band).not.toContain('✓')
-    expect(outer.children[1].props.key).toBe('crosstalk-copilot-task')
+    expect(await m.find({ type: 'Text', text: 'Compact' })).toBeDefined()
+    expect(await m.find({ type: 'Text', text: '42% context' })).toBeDefined()
+    // The row the task is in holds the task alone: no Compact, no ring.
+    const taskRow = JSON.stringify(keyed(await m.find({ type: 'Box' } as never), 'crosstalk-copilot-task'))
     expect(taskRow).toContain('✓')
     expect(taskRow).not.toContain('Compact')
+    expect(taskRow).not.toContain('gh · default')
     await m.unmount()
   }
 })
