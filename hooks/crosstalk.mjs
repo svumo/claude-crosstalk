@@ -19,9 +19,9 @@ import {
   appPanelCommand, chooseOpenIn, DESKTOP_ENTRYPOINT, findOpened, HELPER_ID, isSafeLaunch, launchFor, NOT_IN_APP, OPEN_IN, PERMISSION_MODES, trustProject,
   vscodeLink, editorFor, EDITOR_CHOICES, helperInstall, folderProblem, windowArgv, viaCmd, desktopLaunchArgv, withLaunchFlags, parseOpenArgs, macArgv, linuxArgv, linuxCandidates, whichArgv,
   LINUX_TERMINALS, appDataFolders, appTitle, HOST_SESSION, labelOf, listLine, projectFolderName, transcriptTitle,
-  choiceLabel, chosenProfile, COMPACT_INSTRUCTIONS, flagApplies, flagEnds, handoffName, handoffText, isOver, isPaused, LARGE_CONTEXT, LARGE_STOP,
+  choiceLabel, chosenProfile, COMPACT_INSTRUCTIONS, flagApplies, flagEnds, handoffName, handoffText, isOver, isPaused, LARGE_CONTEXT, LARGE_STOP, largeRule,
   guardFor, guardWords, mergeSetup, moveChoices, NOT_NOW, ownStop, parsePercent, pausedNote, resumePrompt, stopLine, stopPoint, stopReason, summaryOf, USAGE_STOP, usagePhrase, windowKey, windowName, worstWindow,
-  chooseOpenProfile, hostWindow, parseParents, PARENTS_SCRIPT, windowNote, profileWord,
+  chooseOpenProfile, hostWindow, parseParents, PARENTS_SCRIPT, windowNote, namedProfile, profileWord,
   hasConversation, transcriptDigest,
 } from "./core.mjs";
 import {
@@ -87,12 +87,13 @@ let turnEnded = Promise.resolve();
 let endTurn = () => {};
 // Usage guard state. window: the fullest rate-limit window last measured; account/large/launch:
 // the settings; here: this session's own stop point; handled: windows already acted on; isHeld:
-// no wake-ups until heldUntil (the window's reset). here, handled and heldUntil are kept in the
+// no wake-ups until heldUntil (the window's reset); held: { window, percent, context }, what it was
+// held at; flagged: { window, percent } last told to others. here, handled, heldUntil and held are kept in the
 // session's record, so a reload of the mod doesn't stop it twice.
 let usage = freshUsage();
 
 function freshUsage() {
-  return { window: null, contextPercent: undefined, account: USAGE_STOP, from: "shared", large: { stop: LARGE_STOP, context: LARGE_CONTEXT }, launch: [], here: 0, handled: new Set(), isHeld: false, heldUntil: 0, isStopping: false };
+  return { window: null, contextPercent: undefined, account: USAGE_STOP, from: "shared", large: { stop: LARGE_STOP, context: LARGE_CONTEXT }, launch: [], here: 0, handled: new Set(), isHeld: false, heldUntil: 0, held: null, flagged: null, isStopping: false };
 }
 // The app window this session runs in (core hostWindow), looked up once at start: a promise of
 // the name, or "" when it isn't in one or can't be told.
@@ -310,7 +311,7 @@ async function runCommand($, args) {
     return { text: HELP };
   }
   // /crosstalk studio fix the tests: a profile's name where a command would be means open it.
-  if (word !== "" && (await isKnownProfile($, profileWord(word)))) {
+  if (word !== "" && ((await isKnownProfile($, word)) || (await isKnownProfile($, profileWord(word))))) {
     const parts = parseOpenArgs(words);
     if (parts.error) {
       return { text: parts.error };
@@ -609,7 +610,7 @@ async function saveSetup($, setup) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const now = await loadSetup($);
     if (!now) {
-      throw new SetupError(`Not saved: ${root}/setup.json isn't valid JSON. Fix it, or delete it to start from the defaults.`);
+      throw new SetupError(`Not saved: ${root}/setup.json can't be read as JSON. Fix it, or delete it to start from the defaults.`);
     }
     await $.fs.write(`${root}/setup.json`, JSON.stringify(mergeSetup(base, setup, now), null, 2));
     const saved = await loadSetup($);
@@ -938,7 +939,10 @@ function parsesAsObject(text) {
 // its model and permission mode. Returns { text } at once, or { error }.
 async function openSession($, given, message, opts = {}) {
   const window = await windowLookup;
-  const picked = chooseOpenProfile(given, me.profile, window);
+  const word = String(given ?? "").trim().toLowerCase();
+  // The names are looked up only for a word that would be read as another one, such as "main".
+  const known = profileWord(word) === word ? [] : await profileNames($, await readSetup($));
+  const picked = chooseOpenProfile(word, me.profile, window, known);
   if (picked.error) {
     return { error: picked.error };
   }
@@ -1323,6 +1327,7 @@ async function startUp($) {
     usage.handled = new Set(Array.isArray(kept.handled) ? kept.handled : []);
     usage.heldUntil = Number(kept.heldUntil) || 0;
     usage.isHeld = usage.heldUntil > (await $.clock.now());
+    usage.held = usage.isHeld && Number.isFinite(kept.held?.percent) ? kept.held : null;
   }
   await loadGuard($);
   await beat($);
@@ -1381,7 +1386,7 @@ async function beat($, extra = {}) {
     await loadGuard($).catch(() => {});
   }
   me.usage = usageRecord();
-  me.guard = { here: usage.here, handled: [...usage.handled], heldUntil: usage.heldUntil };
+  me.guard = { here: usage.here, handled: [...usage.handled], heldUntil: usage.heldUntil, held: usage.held ?? undefined };
   await $.fs.write(`${root}/sessions/${me.id}.json`, JSON.stringify({ ...me, seenAt: await $.clock.now(), ...extra }));
 }
 
@@ -1560,6 +1565,7 @@ async function poll($) {
   await checkFlags($).catch(() => {});
   if (usage.isHeld && (await $.clock.now()) >= usage.heldUntil) {
     usage.isHeld = false;
+    usage.held = null;
   }
   if (isOff || isBusy || isPolling || usage.isHeld || usage.isStopping) {
     return;
@@ -1601,8 +1607,8 @@ async function prune($) {
 // ---- Usage guard ----
 
 // Where this session stops now: its own point, the large-session point, or the account's.
-function currentPoint() {
-  return stopPoint({ account: usage.account, here: usage.here, large: usage.large, contextPercent: usage.contextPercent });
+function currentPoint(contextPercent = usage.contextPercent) {
+  return stopPoint({ account: usage.account, here: usage.here, large: usage.large, contextPercent });
 }
 
 // The settings: CLAUDE_CROSSTALK_USAGE_STOP, then this profile's own point in setup.json, then the
@@ -1610,22 +1616,34 @@ function currentPoint() {
 async function loadGuard($) {
   const read = await loadSetup($);
   const fromEnv = parsePercent(await $.env.get("CLAUDE_CROSSTALK_USAGE_STOP"));
-  if (!read && fromEnv === null) {
-    return { setup: {}, fromEnv };
-  }
   const setup = read ?? {};
-  const guard = guardFor(setup, me.profile, fromEnv);
-  usage.account = guard.percent;
-  usage.from = guard.from;
-  // Turned off while it held this session: let go, and let it act again if it is turned back on.
-  if (currentPoint().percent === 0 && !usage.isStopping) {
+  if (read || fromEnv !== null) {
+    const guard = guardFor(setup, me.profile, fromEnv);
+    usage.account = guard.percent;
+    usage.from = guard.from;
+  }
+  if (read) {
+    usage.large = largeRule(setup);
+    usage.launch = Object.keys(setup.launch ?? {});
+  }
+  releaseIfAllowed();
+  return { setup, fromEnv, isUnread: !read };
+}
+
+// The guard was turned off, or the point raised past what this session was held at: let go, and let
+// it act again at the new point. The context counts as it was when the session was held, so only a
+// changed setting lets go, not a compaction or a reload.
+function releaseIfAllowed() {
+  if (usage.isStopping) {
+    return;
+  }
+  const isOffHere = currentPoint().percent === 0;
+  if (isOffHere || (usage.held && currentPoint(usage.held.context ?? null).percent > usage.held.percent)) {
     usage.isHeld = false;
     usage.heldUntil = 0;
+    usage.held = null;
     usage.handled.clear();
   }
-  usage.large = setup.usageLarge === false ? null : { stop: setup.usageLarge?.stop ?? LARGE_STOP, context: setup.usageLarge?.context ?? LARGE_CONTEXT };
-  usage.launch = Object.keys(setup.launch ?? {});
-  return { setup, fromEnv };
 }
 
 // What this session's record says about its usage, for the move picker, list and send.
@@ -1648,20 +1666,31 @@ async function readFlags($) {
 // on the account is told, through a flag; a session's own lower point stops it alone.
 async function checkUsage($) {
   const w = usage.window;
-  const isDue = () => isOver(w, currentPoint().percent) && !usage.handled.has(windowKey(w)) && !usage.isStopping;
-  if (!isDue()) {
+  const key = windowKey(w);
+  if (w && usage.held?.window === key && w.percentUsed > usage.held.percent) {
+    usage.held.percent = w.percentUsed;
+  }
+  const isDue = () => isOver(w, currentPoint().percent) && !usage.handled.has(key) && !usage.isStopping;
+  // Still used after its stop: the flag follows the usage up, as a session with a later point and no
+  // reading of its own has only the flag to go by.
+  const isNews = () => isOver(w, usage.account) && usage.handled.has(key) && !(usage.flagged?.window === key && Math.floor(w.percentUsed) <= Math.floor(usage.flagged.percent));
+  if (!isDue() && !isNews()) {
     return;
   }
   // The settings are read every 15 seconds: look again before acting, as they may have changed.
   await loadGuard($);
-  if (!isDue()) {
+  const isStop = isDue();
+  if (!isStop && !isNews()) {
     return;
   }
   if (isOver(w, usage.account)) {
+    usage.flagged = { window: key, percent: w.percentUsed };
     const flag = { profile: me.profile, account: me.account, kind: w.kind, percent: w.percentUsed, resetsAt: w.resetsAt, at: await $.clock.now(), by: me.address };
     await $.fs.write(`${root}/usage/${me.profile}.json`, JSON.stringify(flag, null, 2));
   }
-  await stopForUsage($, { window: w });
+  if (isStop) {
+    await stopForUsage($, { window: w });
+  }
 }
 
 // Every poll: a flag for this profile or account stops this session too, once per window.
@@ -1670,7 +1699,7 @@ async function checkFlags($) {
     return;
   }
   const now = await $.clock.now();
-  const find = (flags) => flags.find((f) => flagApplies(f, me, now, usage.account) && !usage.handled.has(windowKey(f)));
+  const find = (flags) => flags.find((f) => flagApplies(f, me, now, currentPoint().percent) && !usage.handled.has(windowKey(f)));
   const flags = await readFlags($);
   if (!find(flags)) {
     return;
@@ -1694,6 +1723,7 @@ async function stopForUsage($, stop) {
     if (stop.window) {
       usage.handled.add(windowKey(stop.window));
       usage.isHeld = true;
+      usage.held = { window: windowKey(stop.window), percent: stop.window.percentUsed, context: usage.contextPercent };
       usage.heldUntil = flagEnds({ resetsAt: stop.window.resetsAt, at: stop.flagAt ?? started });
     }
     await beat($).catch(() => {});
@@ -1787,7 +1817,7 @@ async function moveCommand($, profile) {
 
 // Every profile found on this computer, this session's first, then those only known from a running
 // session, a launch command or a setting of their own.
-async function usageProfileNames($, setup) {
+async function profileNames($, setup) {
   const { profiles } = await survey($, await computer($), setup);
   const now = await $.clock.now();
   const live = (await readSessions($)).filter((r) => isLive(r, now)).map((r) => r.profile);
@@ -1801,13 +1831,16 @@ function guardState(setup, profile, fromEnv) {
 }
 
 // /crosstalk usage <profile> [<1-100|off|default>]: a profile's own setting, over the shared one.
-async function usageOfProfile($, words, setup, fromEnv) {
+async function usageOfProfile($, words, { setup, fromEnv, isUnread }) {
   const help = "Usage: /crosstalk usage [<1-100|off> | <profile> <1-100|off|default> | here <n|off> | large <n|off> [context %]].";
   const last = String(words.at(-1)).toLowerCase();
   const n = words.length > 1 ? parsePercent(last) : null;
   const isChange = words.length > 1 && (n !== null || last === "default");
-  const profile = profileWord((isChange ? words.slice(0, -1) : words).join(" "));
-  const names = await usageProfileNames($, setup);
+  const names = await profileNames($, setup);
+  const profile = namedProfile((isChange ? words.slice(0, -1) : words).join(" "), names);
+  if (isUnread && !isChange) {
+    return unreadNote();
+  }
   if (!names.includes(profile)) {
     return `${help} Profiles: ${names.join(", ")}.`;
   }
@@ -1826,9 +1859,12 @@ async function usageOfProfile($, words, setup, fromEnv) {
   return `Usage guard on ${profile}: ${guardState(setup, profile, isChange ? null : fromEnv)}.${isChange ? " Its running sessions pick that up within 15 seconds." : ""}${wins}`;
 }
 
+const unreadNote = () => `${root}/setup.json can't be read as JSON, so the profiles' settings can't be shown.`;
+
 async function usageCommand($, words) {
   const verb = String(words[0] ?? "").toLowerCase();
-  const { setup, fromEnv } = await loadGuard($);
+  const guard = await loadGuard($);
+  const { setup, fromEnv, isUnread } = guard;
   if (verb === "here") {
     const n = parsePercent(words[1]);
     if (n === null) {
@@ -1841,7 +1877,7 @@ async function usageCommand($, words) {
   }
   if (verb === "large") {
     const n = parsePercent(words[1]);
-    const context = words[2] === undefined ? (setup.usageLarge?.context ?? LARGE_CONTEXT) : parsePercent(words[2]);
+    const context = words[2] === undefined ? (largeRule(setup)?.context ?? LARGE_CONTEXT) : parsePercent(words[2]);
     if (n === null || !context) {
       return `Usage: /crosstalk usage large <1-100|off> [context %]: a session whose context is that full (default ${LARGE_CONTEXT}%) stops at that point instead.`;
     }
@@ -1854,7 +1890,7 @@ async function usageCommand($, words) {
   if (verb !== "") {
     const n = parsePercent(verb);
     if (n === null || words.length > 1) {
-      return usageOfProfile($, words, setup, fromEnv);
+      return usageOfProfile($, words, guard);
     }
     setup.usageStop = n;
     await saveSetup($, setup);
@@ -1866,11 +1902,13 @@ async function usageCommand($, words) {
   }
   const now = await $.clock.now();
   const lines = [
-    "Usage guard, by profile:",
-    ...(await usageProfileNames($, setup)).map((p) => `  ${p}: ${guardState(setup, p, fromEnv)}`),
-    `Shared setting: ${guardWords(guardFor(setup, "").percent)}.`,
+    ...(isUnread ? [unreadNote()] : [
+      "Usage guard, by profile:",
+      ...(await profileNames($, setup)).map((p) => `  ${p}: ${guardState(setup, p, fromEnv)}`),
+      `Shared setting: ${guardWords(guardFor(setup, "").percent)}.`,
+    ]),
     usage.large ? `Large sessions: stop at ${usage.large.stop}% once their context is ${usage.large.context}% full, where the guard is on.` : "Large sessions: no earlier point.",
-    stopLine(currentPoint(), usage.contextPercent, usage.from),
+    stopLine(currentPoint(), usage.contextPercent, isUnread && fromEnv === null ? "unread" : usage.from),
     `This session: ${usagePhrase(usageRecord()) || "no reading yet (none off a subscription, or before the first response)"}.`,
   ];
   const others = (await readSessions($)).filter((r) => r.id !== me.id && isLive(r, now) && Number.isFinite(r.usage?.percent));
@@ -1878,7 +1916,10 @@ async function usageCommand($, words) {
     lines.push(`  ${labelOf(r)}: ${Math.round(r.usage.percent)}% of its ${windowName(r.usage.kind)}${isPaused(r) ? ", paused" : ""}`);
   }
   for (const f of (await readFlags($)).filter((f) => now < flagEnds(f))) {
-    lines.push(`  ${f.profile} reached ${Math.round(f.percent)}% of its ${windowName(f.kind)}; its sessions are held until ${new Date(flagEnds(f)).toISOString()}.`);
+    const reached = `  ${f.profile} reached ${Math.round(f.percent)}% of its ${windowName(f.kind)}`;
+    const point = guardFor(setup, f.profile, f.profile === me.profile ? fromEnv : null).percent;
+    const held = `; its sessions are held until ${new Date(flagEnds(f)).toISOString()}`;
+    lines.push(`${reached}${isUnread ? "" : point === 0 ? "; its guard is off" : f.percent >= point ? held : `, below its stop point (${point}%)`}.`);
   }
   return lines.join("\n");
 }

@@ -8,7 +8,6 @@
 - **Without PowerShell 7**, the new window uses Windows PowerShell. It used to ask for `pwsh`, show an error and close.
 - A folder with `&`, `^`, `(`, `)` or `;` in its name, such as `R&D`, opens as that folder.
 - When a window can't be started, the message says why.
-
 - A folder with `%NAME%` in its path is refused with the reason, as Windows would swap in the variable's value.
 - The window also opens on a laptop running on battery.
 
@@ -16,7 +15,9 @@
 - `/crosstalk usage <profile> <1-100|off|default>` gives one profile its own stop point, or turns the guard off for it. A profile without one uses the shared setting, so nothing changes until you set one.
 - `/crosstalk usage` lists every profile with its setting and where it comes from: its own, the shared one, or the environment.
 - **Fix:** `off` now turns the whole guard off. Before, `/crosstalk usage off` and `CLAUDE_CROSSTALK_USAGE_STOP=off` still stopped a session at 85% once its context was 60% full, and another session's usage flag still stopped it. `/crosstalk usage large off` still turns only the large-context rule off.
-- A session on the same account under another profile's name is stopped by that profile's flag only once the usage reaches its own stop point.
+- **Fix:** a session is stopped by another session's usage flag only once the usage reaches the point it stops at itself.
+- Raising a stop point past the usage a session was stopped at lets that session go, as turning the guard off does.
+- **Fix:** `open`, `move` and `/crosstalk <profile>` start a profile called `main`, `code` or `claude-<name>` by its own name. They took `main` for the default profile.
 - Saving a setting keeps changes other sessions or programs made to `setup.json` in the meantime, and never overwrites a file it can't read. [docs/setup-json.md](docs/setup-json.md) describes the file.
 
 **README and pictures**

@@ -16,9 +16,9 @@ Crosstalk keeps its settings in `setup.json` in the shared folder (`~/.claude-cr
 
 | Key | Value | Missing |
 |---|---|---|
-| `usageStop` | The shared stop point: a whole number, 1 to 100, or `0` for off | 93 |
+| `usageStop` | The shared stop point: a whole number, 1 to 100, or `0` for off. Anything else counts as missing | 93 |
 | `usageProfiles` | Profile name to that profile's own stop point: 1 to 100, or `0` for off. A profile that isn't in it uses `usageStop`, and so does one whose value isn't a whole number from 0 to 100 | No profile has its own |
-| `usageLarge` | `{ "stop", "context" }`: a session whose context is `context` % full stops at `stop` % instead, if that is earlier. `false` turns this rule off | `{ "stop": 85, "context": 60 }` |
+| `usageLarge` | `{ "stop", "context" }`: a session whose context is `context` % full stops at `stop` % instead, if that is earlier. `false` turns this rule off. A part that isn't a whole number from 1 to 100 has its default | `{ "stop": 85, "context": 60 }` |
 | `usageCompact` | `true` has the model write the handoff summary, which costs a request | `false` |
 
 Profile names are the ones `/crosstalk setup` shows: `default` for `~/.claude`, `work` for `~/.claude-work`, or the name given in `names` or `CLAUDE_CROSSTALK_NAME`.
@@ -32,6 +32,8 @@ For each session, the first of these that is set decides:
 5. 93.
 
 Off, from any of 2 to 4, turns the whole guard off for the session: `usageLarge` doesn't apply, and it ignores usage flags written by other sessions.
+
+A session that reaches its profile's point writes a flag, `usage/<profile>.json`, with the percentage used. Another session on the same profile or account stops from it only once that percentage reaches the point that decides for that session, by the list above (or its `usageLarge` point, if that is earlier). A session already held is let go within 15 seconds when its point is raised past the percentage it was held at, or its guard is turned off.
 
 ## Other keys
 

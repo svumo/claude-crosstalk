@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import {
   addressOf, frameMessages, isLive, LIVE_MS, mayWake, messageFileName,
   pendingNames, profileName, resolveTarget, SHOW_TEXT, showMessages, toolResultCount, toolUseCount,
-  chooseOpenIn, editorFor, EDITORS, helperInstall, findOpened, folderProblem, guardFor, isSafeLaunch, launchFor, mergeSetup, trustProject, vscodeLink, windowArgv, viaCmd, desktopLaunchArgv, encodedCommand, interactiveTaskScript, withLaunchFlags,
+  chooseOpenIn, editorFor, EDITORS, helperInstall, findOpened, folderProblem, guardFor, largeRule, namedProfile, isSafeLaunch, launchFor, mergeSetup, trustProject, vscodeLink, windowArgv, viaCmd, desktopLaunchArgv, encodedCommand, interactiveTaskScript, withLaunchFlags,
   linuxArgv, linuxCandidates, macArgv, parseOpenArgs, shQuote, userShell, whichArgv,
   appDataFolders, appPanelCommand, appTitle, cleanTitle, labelOf, listLine, projectFolderName, transcriptTitle,
   chosenProfile, choiceLabel, flagApplies, flagEnds, FLAG_MS, handoffName, isPaused, moveChoices, NOT_NOW, parsePercent, pausedNote,
@@ -1067,6 +1067,8 @@ test('a flag stops sessions on its profile or account, until its window resets',
   expect(flagApplies(flag, { profile: 'team', account: 'acct-2' }, NOW)).toBe(false)
   expect(flagApplies(flag, { profile: 'work' }, NOW + 1000)).toBe(false)
   expect(flagApplies(flag, { profile: 'work' }, NOW, 0)).toBe(false) // the guard is off here
+  expect(flagApplies(flag, { profile: 'work' }, NOW, 97)).toBe(false) // this session stops later than the one that wrote it
+  expect(flagApplies(flag, { profile: 'work' }, NOW, 85)).toBe(true)
   expect(flagApplies(flag, { profile: 'renamed', account: 'acct-1' }, NOW, 95)).toBe(false) // stops later than the other profile
   expect(flagApplies(flag, { profile: 'renamed', account: 'acct-1' }, NOW, 90)).toBe(true)
   expect(flagEnds({ at: NOW })).toBe(NOW + FLAG_MS)
@@ -1340,6 +1342,12 @@ test("a profile's own point wins over the shared one, the environment over both"
   expect(guardFor(setup, 'team')).toEqual({ percent: 0, from: 'own' })
   expect(guardFor(setup, 'odd')).toEqual({ percent: 90, from: 'shared' }) // not a whole number from 0 to 100
   expect(guardFor(setup, 'big')).toEqual({ percent: 90, from: 'shared' })
+  expect(guardFor({ usageStop: 150 }, 'work')).toEqual({ percent: 93, from: 'shared' }) // the same for the shared one
+  expect(guardFor({ usageStop: -5 }, 'work')).toEqual({ percent: 93, from: 'shared' })
+  expect(largeRule({})).toEqual({ stop: 85, context: 60 })
+  expect(largeRule({ usageLarge: { stop: 'x', context: 50 } })).toEqual({ stop: 85, context: 50 })
+  expect(largeRule({ usageLarge: { stop: 75, context: 400 } })).toEqual({ stop: 75, context: 60 })
+  expect(largeRule({ usageLarge: false })).toBe(null)
   expect(guardFor(setup, 'constructor')).toEqual({ percent: 90, from: 'shared' })
   expect(guardFor(setup, 'work', 95)).toEqual({ percent: 95, from: 'environment' })
   expect(guardFor(setup, 'work', 0)).toEqual({ percent: 0, from: 'environment' })
@@ -1366,6 +1374,124 @@ test('usage <profile> sets, shows and clears one profile, and keeps what others 
   expect(saved().usageProfiles).toEqual({ studio: 70, team: 0 })
 })
 
+test('a profile called main, code or claude-x is set by its own name, never as another one', async ($, on) => {
+  expect(namedProfile('Main', ['default', 'main'])).toBe('main')
+  expect(namedProfile('main', ['default'])).toBe('default')
+  expect(namedProfile('the studio app', ['studio'])).toBe('studio')
+  const w = guardWorld(on)
+  w.files.set(`${BOX}/setup.json`, JSON.stringify({ launch: { main: 'claude-main', code: 'claude-code', x: 'claude x', 'claude-x': 'claude-claude-x' }, usageProfiles: { default: 90 } }))
+  await $.session.start(START)
+  expect(await say($, 'usage main off')).toMatch(/Usage guard on main: off/)
+  await say($, 'usage code 70')
+  await say($, 'usage claude-x 71')
+  await say($, 'usage claude x 72')
+  expect(JSON.parse(w.files.get(`${BOX}/setup.json`)).usageProfiles).toEqual({ default: 90, main: 0, code: 70, 'claude-x': 71, x: 72 })
+})
+
+test('open, move and the short command start a profile called main, not the default one', async ($, on) => {
+  const calls: any[] = []
+  const files = fakeDisk(on, { USERPROFILE: 'C:\\home', CLAUDE_CONFIG_DIR: 'C:\\home\\.claude-work', CLAUDE_CROSSTALK_OPEN_IN: 'window' }, (e: any) => { calls.push(e.argv); return RAN_OK })
+  on('clock.sleep', () => ({ value: undefined }))
+  files.set('C:/home/.claude-main/settings.json', '{}')
+  await $.session.start(START)
+  for (const typed of ['open main', 'main', 'move main']) {
+    calls.length = 0
+    await say($, typed)
+    expect(await until(() => calls.some(isWt))).toBe(true)
+    expect(calls.find(isWt).at(-1)).toBe('claude-main')
+  }
+})
+
+// A flag at 93% from another session of this profile, and this session set to stop later.
+const LATER: [string, any, Record<string, string>, string][] = [
+  ['its own here point', {}, {}, 'usage here 97'],
+  ['the environment', {}, { CLAUDE_CROSSTALK_USAGE_STOP: '97' }, ''],
+  ["the profile's own setting", { usageProfiles: { work: 97 } }, {}, ''],
+]
+for (const [name, setup, env, typed] of LATER) {
+  test(`a flag from the same profile stops a session only at the point it has from ${name}`, async ($, on) => {
+    const w = guardWorld(on, NOT_NOW, env)
+    const flag = (percent: number) => w.files.set(`${BOX}/usage/work.json`, JSON.stringify({ profile: 'work', kind: 'five_hour', percent, resetsAt: RESET, at: NOW }))
+    w.files.set(`${BOX}/setup.json`, JSON.stringify({ launch: { team: 'claude team' }, ...setup }))
+    await $.session.start(START)
+    if (typed) await say($, typed)
+    flag(93)
+    w.files.tick()
+    for (let i = 0; i < 20; i += 1) await settle()
+    expect(w.compacted.length).toBe(0)
+    // Its own reading counts on from there.
+    await measure($, 97)
+    expect(await until(() => w.compacted.length === 1)).toBe(true)
+  })
+}
+
+test('a session with no reading of its own stops from a flag at its later point', async ($, on) => {
+  const w = guardWorld(on, NOT_NOW)
+  w.files.set(`${BOX}/setup.json`, JSON.stringify({ usageProfiles: { work: 97 } }))
+  w.files.set(`${BOX}/usage/work.json`, JSON.stringify({ profile: 'work', kind: 'five_hour', percent: 97, resetsAt: RESET, at: NOW }))
+  await $.session.start(START)
+  w.files.tick()
+  expect(await until(() => w.compacted.length === 1)).toBe(true)
+})
+
+test('a stopped session still in use keeps its flag up to date, without stopping again', async ($, on) => {
+  const w = guardWorld(on, NOT_NOW)
+  const flagged = () => JSON.parse(w.files.get(`${BOX}/usage/work.json`) ?? '{}').percent
+  await $.session.start(START)
+  await measure($, 93)
+  expect(await until(() => w.asked.length === 1)).toBe(true)
+  await settle()
+  await measure($, 97)
+  expect(await until(() => flagged() === 97)).toBe(true)
+  expect(w.compacted.length).toBe(1)
+})
+
+test('raising the point past what a session was held at lets it go; a smaller raise or a compaction does not', async ($, on) => {
+  const w = guardWorld(on, NOT_NOW)
+  const guard = () => JSON.parse(w.files.get(`${BOX}/sessions/self-1.json`)).guard
+  w.files.set(`${BOX}/setup.json`, JSON.stringify({ launch: { team: 'claude team' }, usageProfiles: { work: 80 } }))
+  await $.session.start(START)
+  await measure($, 81)
+  expect(await until(() => w.asked.length === 1)).toBe(true)
+  await settle()
+  await say($, 'usage work 81')
+  await say($, 'usage here off') // writes the record
+  expect(guard().held.percent).toBe(81)
+  await say($, 'usage work 95')
+  await say($, 'usage here off')
+  expect(guard()).toEqual({ here: 0, handled: [], heldUntil: 0 })
+  // Held by the large-context rule: a smaller context alone doesn't let go, turning the rule off does.
+  await measure($, 86, 70)
+  expect(await until(() => w.asked.length === 2)).toBe(true)
+  await settle()
+  await measure($, 86, 10)
+  await say($, 'usage here off')
+  expect(guard().held.percent).toBe(86)
+  await say($, 'usage large off')
+  await say($, 'usage here off')
+  expect(guard()).toEqual({ here: 0, handled: [], heldUntil: 0 })
+})
+
+test('usage says what a flag means now, and says so when setup.json cannot be read', async ($, on) => {
+  const w = guardWorld(on)
+  const set = (setup: any) => w.files.set(`${BOX}/setup.json`, JSON.stringify(setup))
+  w.files.set(`${BOX}/usage/team.json`, JSON.stringify({ profile: 'team', kind: 'five_hour', percent: 94, resetsAt: RESET, at: NOW }))
+  await $.session.start(START)
+  expect(await say($, 'usage')).toMatch(/team reached 94% of its 5-hour limit; its sessions are held until/)
+  set({ usageProfiles: { team: 97 } })
+  expect(await say($, 'usage')).toMatch(/team reached 94% of its 5-hour limit, below its stop point \(97%\)\./)
+  set({ usageProfiles: { team: 0, work: 0 } })
+  const off = await say($, 'usage')
+  expect(off).toMatch(/team reached 94% of its 5-hour limit; its guard is off\./)
+  expect(off).not.toMatch(/held until/)
+  w.files.set(`${BOX}/setup.json`, '{ broken')
+  for (const typed of ['usage', 'usage team']) {
+    const broken = await say($, typed)
+    expect(broken).toMatch(/setup\.json can't be read as JSON, so the profiles' settings can't be shown\./)
+    expect(broken).not.toMatch(/93%|held until/)
+  }
+})
+
 test('turning the guard off lets go of a session it was holding', async ($, on) => {
   const w = guardWorld(on, NOT_NOW)
   await $.session.start(START)
@@ -1388,7 +1514,7 @@ test("a setup.json that isn't JSON is never overwritten", async ($, on) => {
   const w = guardWorld(on)
   w.files.set(`${BOX}/setup.json`, '{ "usageProfiles": { "work": 80 ')
   await $.session.start(START)
-  expect(await say($, 'usage work 70')).toMatch(/Not saved: .*setup\.json isn't valid JSON/)
+  expect(await say($, 'usage work 70')).toMatch(/Not saved: .*setup\.json can't be read as JSON/)
   expect(w.files.get(`${BOX}/setup.json`)).toBe('{ "usageProfiles": { "work": 80 ')
 })
 

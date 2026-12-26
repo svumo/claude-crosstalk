@@ -236,7 +236,7 @@ For each session, Crosstalk:
 
 For each session, the first of these that is set decides: `here`, `CLAUDE_CROSSTALK_USAGE_STOP`, the profile's own setting, the shared setting. The large-context rule can only make that point earlier, and doesn't apply to a session with a `here` point. Off means off: a session whose guard is off has no large-context rule and ignores what other sessions on the account report. Only `here` turns it back on, for that session.
 
-The first session to reach the limit tells the rest through `usage/<profile>.json`, so idle sessions stop too.
+The first session to reach its point tells the rest through `usage/<profile>.json`, so idle sessions stop too, each once the usage it reports reaches their own point. Raising the point past the usage a session was stopped at, or turning the guard off, lets that session go within 15 seconds.
 
 A session moved because its account ran out is told it owns the work alone and should ask you, not the paused session, if it gets stuck. One moved with usage to spare reports back when it's done or blocked. `list` and `send` mark sessions that are paused for usage.
 

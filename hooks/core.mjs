@@ -490,6 +490,13 @@ export function profileWord(text) {
   return name === "main" ? "default" : name.replace(/^claude-/, "");
 }
 
+// The profile a person named: an exact name among `known` first, as "main", "code" and "claude-x"
+// can be profiles' own names, then profileWord.
+export function namedProfile(text, known) {
+  const exact = String(text ?? "").trim().toLowerCase();
+  return known.includes(exact) ? exact : profileWord(exact);
+}
+
 // Words that mean "the same as this session" where open takes a profile: none at all, or one of these.
 export const HERE_WORDS = ["", "here", "same", "this", "self", "me", "mine"];
 // The word that means "the account of the app window I'm looking at".
@@ -499,9 +506,11 @@ export const WINDOW_WORD = "window";
 // it is this session's own profile, so a "different session" stays on the account the person is
 // using. "window" is the account of the app window this session runs in, which differs from this
 // session's own when it runs in a Terminal-panel tab of another account's window; when that window
-// isn't known, it says so instead of guessing. Returns { profile, why, note } or { error }: `why`
-// says how an unnamed profile was picked, `note` names the other account when the two differ.
-export function chooseOpenProfile(given, caller, window) {
+// isn't known, it says so instead of guessing. `known` are the profiles' names: one typed exactly
+// is that profile, and only another word is read the way people say it (profileWord). Returns
+// { profile, why, note } or { error }: `why` says how an unnamed profile was picked, `note` names
+// the other account when the two differ.
+export function chooseOpenProfile(given, caller, window, known = []) {
   const word = String(given ?? "").trim().toLowerCase();
   if (word === WINDOW_WORD) {
     if (!window) {
@@ -510,7 +519,7 @@ export function chooseOpenProfile(given, caller, window) {
     return { profile: window, why: `the account of the ${window} app window this session runs in`, note: "" };
   }
   if (!HERE_WORDS.includes(word)) {
-    return { profile: profileWord(word), why: "", note: "" };
+    return { profile: namedProfile(word, known), why: "", note: "" };
   }
   const note = window && window !== caller ? ` This session runs in a tab of the ${window} app window: open ${window} (or "window") to use that account instead.` : "";
   return { profile: caller, why: "this session's own profile, as none was named", note };
@@ -731,12 +740,25 @@ export function parsePercent(word) {
   return Number.isInteger(n) && n >= 1 && n <= 100 ? n : null;
 }
 
+// A stop point as setup.json holds it: a whole number from 0 (off) to 100. Anything else is no setting.
+const isPoint = (n) => Number.isInteger(n) && n >= 0 && n <= 100;
+
 // A profile's own stop point from setup.json: `usageProfiles: { "work": 80, "personal": 0 }`, where
 // 0 is off. null when it has none, or something that isn't a whole number from 0 to 100.
 export function ownStop(setup, profile) {
   const all = setup?.usageProfiles;
   const own = all && typeof all === "object" && Object.hasOwn(all, profile) ? all[profile] : null;
-  return Number.isInteger(own) && own >= 0 && own <= 100 ? own : null;
+  return isPoint(own) ? own : null;
+}
+
+// The large-session rule from setup.json's usageLarge, or null when it is off. A part that is
+// missing or isn't a percentage has its default.
+export function largeRule(setup) {
+  const { stop, context } = setup?.usageLarge ?? {};
+  if (setup?.usageLarge === false || stop === 0) {
+    return null;
+  }
+  return { stop: isPoint(stop) ? stop : LARGE_STOP, context: isPoint(context) && context > 0 ? context : LARGE_CONTEXT };
 }
 
 // The point every session on a profile stops at (0 = the guard is off), and where it comes from:
@@ -749,7 +771,7 @@ export function guardFor(setup, profile, fromEnv = null) {
   if (own !== null) {
     return { percent: own, from: "own" };
   }
-  return { percent: Number.isInteger(setup?.usageStop) ? setup.usageStop : USAGE_STOP, from: "shared" };
+  return { percent: isPoint(setup?.usageStop) ? setup.usageStop : USAGE_STOP, from: "shared" };
 }
 
 export const guardWords = (percent) => (percent > 0 ? `stops at ${percent}%` : "off");
@@ -803,16 +825,13 @@ export function flagEnds(flag) {
 }
 
 // A flag stops a session on the same profile, or on the same account when both know theirs.
-// Another profile's flag counts only at this session's own point (`account`, 0 = off) or over it,
-// as that profile may stop earlier. With the guard off here, none does.
-export function flagApplies(flag, me, now, account = USAGE_STOP) {
-  if (!flag || typeof flag !== "object" || now >= flagEnds(flag)) {
+// It counts only at the point this session stops at (`point`, 0 = off) or over it, as the session
+// that wrote it may stop earlier. With the guard off here, none does.
+export function flagApplies(flag, me, now, point = USAGE_STOP) {
+  if (!flag || typeof flag !== "object" || now >= flagEnds(flag) || !(point > 0) || !(flag.percent >= point)) {
     return false;
   }
-  if (!(account > 0)) {
-    return false;
-  }
-  return flag.profile === me.profile || Boolean(flag.account && me.account && flag.account === me.account && flag.percent >= account);
+  return flag.profile === me.profile || Boolean(flag.account && me.account && flag.account === me.account);
 }
 
 // One key per window, so a session acts on a window once, and "Not now" holds until it resets.
@@ -1010,7 +1029,7 @@ export function stopLine(point, contextPercent, from = "shared") {
   const why = {
     here: "set on this session with /crosstalk usage here",
     large: `as its context is ${Math.round(contextPercent)}% full`,
-    account: { own: "this profile's own point", environment: "set by CLAUDE_CROSSTALK_USAGE_STOP" }[from] ?? "the shared point",
+    account: { own: "this profile's own point", environment: "set by CLAUDE_CROSSTALK_USAGE_STOP", unread: "the last setting it could read, or the default" }[from] ?? "the shared point",
   }[point.why];
   return `This session stops at ${point.percent}%, ${why}.`;
 }
