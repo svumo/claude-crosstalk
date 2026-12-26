@@ -1,22 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 532" width="1200" height="532" role="img" aria-label="The usage guard: /crosstalk usage shows this session at 72% of its 5-hour limit and one on personal at 31%. At 93% the session stops, writes a handoff file, and asks whether to move to personal, with the choices personal (31%) and Not now." font-family="ui-monospace,SFMono-Regular,'Cascadia Mono',Menlo,Consolas,'DejaVu Sans Mono',monospace">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 648" width="1200" height="648" role="img" aria-label="The usage guard: /crosstalk usage lists the profiles work, personal and glm, each stopping at 93%, and shows this session at 72% of its 5-hour limit and one on personal at 31%. At 93% the session stops, writes a handoff file, and asks whether to move to personal, with the choices personal (31%) and Not now." font-family="ui-monospace,SFMono-Regular,'Cascadia Mono',Menlo,Consolas,'DejaVu Sans Mono',monospace">
 <defs><linearGradient id="panel" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b1b3a"/><stop offset="1" stop-color="#0b1020"/></linearGradient></defs>
-<rect width="1200" height="532" rx="20" fill="url(#panel)"/>
+<rect width="1200" height="648" rx="20" fill="url(#panel)"/>
 <path d="M0 58H1200" stroke="#ffffff" stroke-opacity="0.12"/>
 <circle cx="36" cy="29" r="7" fill="#8b5cf6"/><circle cx="60" cy="29" r="7" fill="#2dd4bf"/><circle cx="84" cy="29" r="7" fill="#7dd3fc"/>
 <text x="600" y="35" font-size="17" fill="#94a3b8" text-anchor="middle">work · C:\code\my-app</text>
 <rect x="26" y="82" width="1148" height="33" rx="8" fill="#ffffff" fill-opacity="0.07"/>
 <text x="40.0" y="104" font-size="19" font-weight="700" fill="#a78bfa" textLength="11.4" lengthAdjust="spacingAndGlyphs">❯</text>
 <text x="62.8" y="104" font-size="19" font-weight="600" fill="#ffffff" textLength="182.4" lengthAdjust="spacingAndGlyphs">/crosstalk usage</text>
-<text x="40.0" y="151" font-size="19" font-weight="400" fill="#e2e8f0" textLength="273.6" lengthAdjust="spacingAndGlyphs">Account stop point: 93%.</text>
-<text x="40.0" y="180" font-size="19" font-weight="400" fill="#e2e8f0" textLength="672.6" lengthAdjust="spacingAndGlyphs">Large sessions: stop at 85% once their context is 60% full.</text>
-<text x="40.0" y="209" font-size="19" font-weight="400" fill="#e2e8f0" textLength="570.0" lengthAdjust="spacingAndGlyphs">This session stops at 93%, the account-wide point.</text>
-<text x="40.0" y="238" font-size="19" font-weight="400" fill="#e2e8f0" textLength="627.0" lengthAdjust="spacingAndGlyphs">This session: at 72% of its 5-hour limit, stops at 93%.</text>
-<text x="62.8" y="267" font-size="19" font-weight="400" fill="#e2e8f0" textLength="775.2" lengthAdjust="spacingAndGlyphs">Review the PR (personal/review-the-pr-1a2b): 31% of its 5-hour limit</text>
-<text x="40.0" y="314" font-size="19" font-weight="400" fill="#ffffff" textLength="1048.8" lengthAdjust="spacingAndGlyphs">Crosstalk: work is at 93% of its 5-hour limit. This session is stopped and cut down from its</text>
-<text x="40.0" y="343" font-size="19" font-weight="400" fill="#ffffff" textLength="228.0" lengthAdjust="spacingAndGlyphs">transcript. Handoff:</text>
-<text x="40.0" y="372" font-size="19" font-weight="400" fill="#ffffff" textLength="855.0" lengthAdjust="spacingAndGlyphs">C:/Users/you/.claude-crosstalk/handoffs/2026-01-05-1432-work-my-app-7f3e.md</text>
-<rect x="27" y="393" width="1146" height="113" rx="12" fill="none" stroke="#a78bfa" stroke-width="2"/>
-<text x="48.0" y="425" font-size="19" font-weight="600" fill="#ffffff" textLength="912.0" lengthAdjust="spacingAndGlyphs">work is at 93% of its 5-hour limit. Move this session to personal (or type glm)?</text>
-<text x="48.0" y="454" font-size="19" font-weight="400" fill="#a78bfa" textLength="216.6" lengthAdjust="spacingAndGlyphs">❯ 1. personal (31%)</text>
-<text x="70.8" y="483" font-size="19" font-weight="400" fill="#94a3b8" textLength="114.0" lengthAdjust="spacingAndGlyphs">2. Not now</text>
+<text x="40.0" y="151" font-size="19" font-weight="400" fill="#e2e8f0" textLength="273.6" lengthAdjust="spacingAndGlyphs">Usage guard, by profile:</text>
+<text x="62.8" y="180" font-size="19" font-weight="400" fill="#e2e8f0" textLength="307.8" lengthAdjust="spacingAndGlyphs">work: stops at 93% (shared)</text>
+<text x="62.8" y="209" font-size="19" font-weight="400" fill="#e2e8f0" textLength="353.4" lengthAdjust="spacingAndGlyphs">personal: stops at 93% (shared)</text>
+<text x="62.8" y="238" font-size="19" font-weight="400" fill="#e2e8f0" textLength="296.4" lengthAdjust="spacingAndGlyphs">glm: stops at 93% (shared)</text>
+<text x="40.0" y="267" font-size="19" font-weight="400" fill="#e2e8f0" textLength="330.6" lengthAdjust="spacingAndGlyphs">Shared setting: stops at 93%.</text>
+<text x="40.0" y="296" font-size="19" font-weight="400" fill="#e2e8f0" textLength="934.8" lengthAdjust="spacingAndGlyphs">Large sessions: stop at 85% once their context is 60% full, where the guard is on.</text>
+<text x="40.0" y="325" font-size="19" font-weight="400" fill="#e2e8f0" textLength="501.6" lengthAdjust="spacingAndGlyphs">This session stops at 93%, the shared point.</text>
+<text x="40.0" y="354" font-size="19" font-weight="400" fill="#e2e8f0" textLength="627.0" lengthAdjust="spacingAndGlyphs">This session: at 72% of its 5-hour limit, stops at 93%.</text>
+<text x="62.8" y="383" font-size="19" font-weight="400" fill="#e2e8f0" textLength="775.2" lengthAdjust="spacingAndGlyphs">Review the PR (personal/review-the-pr-1a2b): 31% of its 5-hour limit</text>
+<text x="40.0" y="430" font-size="19" font-weight="400" fill="#ffffff" textLength="1048.8" lengthAdjust="spacingAndGlyphs">Crosstalk: work is at 93% of its 5-hour limit. This session is stopped and cut down from its</text>
+<text x="40.0" y="459" font-size="19" font-weight="400" fill="#ffffff" textLength="228.0" lengthAdjust="spacingAndGlyphs">transcript. Handoff:</text>
+<text x="40.0" y="488" font-size="19" font-weight="400" fill="#ffffff" textLength="855.0" lengthAdjust="spacingAndGlyphs">C:/Users/you/.claude-crosstalk/handoffs/2026-01-05-1432-work-my-app-7f3e.md</text>
+<rect x="27" y="509" width="1146" height="113" rx="12" fill="none" stroke="#a78bfa" stroke-width="2"/>
+<text x="48.0" y="541" font-size="19" font-weight="600" fill="#ffffff" textLength="912.0" lengthAdjust="spacingAndGlyphs">work is at 93% of its 5-hour limit. Move this session to personal (or type glm)?</text>
+<text x="48.0" y="570" font-size="19" font-weight="400" fill="#a78bfa" textLength="216.6" lengthAdjust="spacingAndGlyphs">❯ 1. personal (31%)</text>
+<text x="70.8" y="599" font-size="19" font-weight="400" fill="#94a3b8" textLength="114.0" lengthAdjust="spacingAndGlyphs">2. Not now</text>
 </svg>

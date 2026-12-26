@@ -32,10 +32,10 @@ export const SCENES = {
   },
   "usage-guard": {
     title: "work · C:\\code\\my-app",
-    alt: "The usage guard: /crosstalk usage shows this session at 72% of its 5-hour limit and one on personal at 31%. At 93% the session stops, writes a handoff file, and asks whether to move to personal, with the choices personal (31%) and Not now.",
+    alt: "The usage guard: /crosstalk usage lists the profiles work, personal and glm, each stopping at 93%, and shows this session at 72% of its 5-hour limit and one on personal at 31%. At 93% the session stops, writes a handoff file, and asks whether to move to personal, with the choices personal (31%) and Not now.",
     lines: [
       ["you", "/crosstalk usage"],
-      ["out", "Account stop point: 93%.\nLarge sessions: stop at 85% once their context is 60% full.\nThis session stops at 93%, the account-wide point.\nThis session: at 72% of its 5-hour limit, stops at 93%.\n  Review the PR (personal/review-the-pr-1a2b): 31% of its 5-hour limit"],
+      ["out", "Usage guard, by profile:\n  work: stops at 93% (shared)\n  personal: stops at 93% (shared)\n  glm: stops at 93% (shared)\nShared setting: stops at 93%.\nLarge sessions: stop at 85% once their context is 60% full, where the guard is on.\nThis session stops at 93%, the shared point.\nThis session: at 72% of its 5-hour limit, stops at 93%.\n  Review the PR (personal/review-the-pr-1a2b): 31% of its 5-hour limit"],
       ["in", "Crosstalk: work is at 93% of its 5-hour limit. This session is stopped and cut down from its transcript. Handoff: C:/Users/you/.claude-crosstalk/handoffs/2026-01-05-1432-work-my-app-7f3e.md"],
       ["ask", "work is at 93% of its 5-hour limit. Move this session to personal (or type glm)?\npersonal (31%)\nNot now"],
     ],

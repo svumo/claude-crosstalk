@@ -9,6 +9,16 @@
 - A folder with `&`, `^`, `(`, `)` or `;` in its name, such as `R&D`, opens as that folder.
 - When a window can't be started, the message says why.
 
+- A folder with `%NAME%` in its path is refused with the reason, as Windows would swap in the variable's value.
+- The window also opens on a laptop running on battery.
+
+**A usage guard for each profile**
+- `/crosstalk usage <profile> <1-100|off|default>` gives one profile its own stop point, or turns the guard off for it. A profile without one uses the shared setting, so nothing changes until you set one.
+- `/crosstalk usage` lists every profile with its setting and where it comes from: its own, the shared one, or the environment.
+- **Fix:** `off` now turns the whole guard off. Before, `/crosstalk usage off` and `CLAUDE_CROSSTALK_USAGE_STOP=off` still stopped a session at 85% once its context was 60% full, and another session's usage flag still stopped it. `/crosstalk usage large off` still turns only the large-context rule off.
+- A session on the same account under another profile's name is stopped by that profile's flag only once the usage reaches its own stop point.
+- Saving a setting keeps changes other sessions or programs made to `setup.json` in the meantime, and never overwrites a file it can't read. [docs/setup-json.md](docs/setup-json.md) describes the file.
+
 **README and pictures**
 - The README is rewritten: what Crosstalk does comes first, and the long tables fold away. It has three new terminal pictures, drawn from made-up profiles by `scripts/readme-pictures.mjs`. A test runs the plugin and fails if it stops saying what they show.
 - The Copilot `gh` ring is described as above the prompt. On current Claude Code versions each plugin's drawing there gets its own row, so the ring no longer joins the skins meters. Its tests hold on both old and new versions.

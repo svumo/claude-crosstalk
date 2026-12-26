@@ -72,7 +72,7 @@ Ask in plain words:
 - "Ask the session on my work account to review my changes."
 - "Open a session on my personal account and have it write the tests."
 
-Or type it yourself. Sending with `/crosstalk to` takes no model turn here, and every message that arrives is shown in full, with its sender:
+Or type it yourself. Sending with `/crosstalk to` takes no model turn here, and every message that arrives is shown with its sender (a very long one is cut at 1,800 characters, with the path to the rest):
 
 <p align="center">
   <img src="assets/send-and-reply.svg" alt="A Claude Code session on the work profile. /crosstalk lists two other sessions, Review the PR on personal and Write the docs on glm. /crosstalk to personal sends the first one a message, and its reply arrives in the transcript under Crosstalk, with the sender's name and the time." width="100%">
@@ -91,7 +91,7 @@ Crosstalk carries the messages and doesn't plan the work. Whichever session you 
 | `/crosstalk where [auto\|app\|panel\|editor\|window]` | Shows or sets where `open` puts a new session (see [Opening sessions](#opening-sessions)) |
 | `/crosstalk setup [yes]` | Connects your profiles, the editor helper and the desktop-app notifications |
 | `/crosstalk add <name>` | Makes a new profile, ready to log in to |
-| `/crosstalk usage`, `move <profile>` | The [usage guard](#usage-guard) |
+| `/crosstalk usage [profile] [1-100\|off\|default]`, `move <profile>` | The [usage guard](#usage-guard) |
 | `/crosstalk off` / `on` | Pauses and resumes it. Messages wait while it's off |
 | `/crosstalk help` | Every command, including `editor` and `launch` |
 
@@ -207,10 +207,10 @@ That's Z.ai's endpoint for GLM; use your provider's or gateway's address instead
 
 ## Usage guard
 
-At 93% of any usage limit (the 5-hour or weekly window, or a gateway spend limit), every session on that account stops, so it doesn't hit the limit mid-task. It never triggers on an API key or a provider that reports no limits.
+At 93% of any usage limit (the 5-hour or weekly window, or a gateway spend limit), every session on that account stops, so it doesn't hit the limit mid-task. A session whose context is 60% full or more stops earlier, at 85%, to leave room for handing over. It never triggers on an API key or a provider that reports no limits.
 
 <p align="center">
-  <img src="assets/usage-guard.svg" alt="The usage guard: /crosstalk usage shows this session at 72% of its 5-hour limit and one on personal at 31%. At 93% the session stops, writes a handoff file, and asks whether to move to personal, with the choices personal (31%) and Not now." width="100%">
+  <img src="assets/usage-guard.svg" alt="The usage guard: /crosstalk usage lists the profiles work, personal and glm, each stopping at 93%, and shows this session at 72% of its 5-hour limit and one on personal at 31%. At 93% the session stops, writes a handoff file, and asks whether to move to personal, with the choices personal (31%) and Not now." width="100%">
 </p>
 
 For each session, Crosstalk:
@@ -220,18 +220,21 @@ For each session, Crosstalk:
 3. Writes a handoff to `handoffs/` in the shared folder: the folder, the account, the transcript path, and a digest cut from the transcript. No model call, so it costs no usage. A session nothing was typed in gets none.
 4. Asks once whether to move to the profile with the lowest known usage. If you accept, that profile opens in the same folder, reads the handoff and carries on. You can type any other profile under Other. The guard never moves a session without asking.
 
-`/crosstalk usage off` turns the guard off, and `/crosstalk usage <1-100>` changes where it stops.
+`/crosstalk usage off` turns the whole guard off, and `/crosstalk usage <1-100>` changes where it stops. Put a profile's name in front of the value to set that profile alone: `/crosstalk usage work 80`, `/crosstalk usage work off`, or `/crosstalk usage work default` to go back to the shared setting.
 
 <details>
 <summary><b>Guard commands and details</b></summary>
 
 | Command | What it does |
 |---|---|
-| `/crosstalk usage` | Each account's last known usage, and where this session stops and why |
-| `/crosstalk usage <1-100\|off>` | Where every session on an account stops. Default: 93 |
-| `/crosstalk usage here <1-100\|off>` | This session alone stops earlier, such as 80 |
-| `/crosstalk usage large <1-100\|off> [context %]` | Where a session with a full context stops. Default: 85 once it's 60% full |
+| `/crosstalk usage` | Every profile's setting and where it comes from (own, shared or environment), where this session stops and why, and the last known usage |
+| `/crosstalk usage <1-100\|off>` | The shared setting, for every profile without its own. Default: 93 |
+| `/crosstalk usage <profile> <1-100\|off\|default>` | That profile's own setting. `default` goes back to the shared one |
+| `/crosstalk usage here <1-100\|off>` | This session alone stops there, such as 80. `off` goes back to its profile's setting |
+| `/crosstalk usage large <1-100\|off> [context %]` | Where a session with a full context stops. Default: 85 once it's 60% full. `off` turns only this rule off |
 | `/crosstalk move <profile>` | Hands this session to another account now |
+
+For each session, the first of these that is set decides: `here`, `CLAUDE_CROSSTALK_USAGE_STOP`, the profile's own setting, the shared setting. The large-context rule can only make that point earlier, and doesn't apply to a session with a `here` point. Off means off: a session whose guard is off has no large-context rule and ignores what other sessions on the account report. Only `here` turns it back on, for that session.
 
 The first session to reach the limit tells the rest through `usage/<profile>.json`, so idle sessions stop too.
 
@@ -291,7 +294,7 @@ Each session records that it's running in `~/.claude-crosstalk` and checks its i
 | A provider can't send messages | Its model may not support tool calls |
 | `open` went somewhere unexpected | `/crosstalk where` says where it goes from this session and why |
 | `open` says no session showed up | Look in the new terminal. Check the launch command with `/crosstalk launch <profile>` |
-| `open` says the desktop did not start it | You're in a remote shell (SSH) on Windows and nobody is signed in at that computer. Sign in there, then try again |
+| `open` says the desktop did not, or could not, start it | Usually, you're in a remote shell (SSH) on Windows and nobody is signed in at that computer: sign in there, then try again. If it shows a task result, check that Windows Terminal is installed |
 | On Linux, `open` can't find a terminal | Set `CLAUDE_CROSSTALK_TERMINAL`. Desktop terminals need `DISPLAY` or `WAYLAND_DISPLAY` |
 | On macOS, `open` asks to control Terminal | Allow it once |
 | Install says "Host key verification failed" on Windows | The profile's folder path may be too long (installs failed from 140 characters): use a shorter one |
@@ -303,7 +306,7 @@ Each session records that it's running in `~/.claude-crosstalk` and checks its i
 <details>
 <summary><b>Every setting</b></summary>
 
-`/crosstalk where`, `editor`, `launch` and `usage` save to `setup.json` in the shared folder, so every profile uses them. Environment variables, set before a session starts, win over it:
+`/crosstalk where`, `editor`, `launch` and `usage` save to `setup.json` in the shared folder, so every profile uses them; [docs/setup-json.md](docs/setup-json.md) describes the file for other programs. Environment variables, set before a session starts, win over it:
 
 | Variable | What it does | Default |
 |---|---|---|
@@ -315,7 +318,7 @@ Each session records that it's running in `~/.claude-crosstalk` and checks its i
 | `CLAUDE_CROSSTALK_TERMINAL` | On Linux, the terminal `open` tries first, such as `kitty` or `tmux` | The first found |
 | `CLAUDE_CROSSTALK_WINDOW` | The desktop-app window this session counts as running in (Windows) | Found from its parent processes |
 | `CLAUDE_CROSSTALK_APP_DATA` | The desktop app's data folder, if a session's title isn't found | The app copy that started it |
-| `CLAUDE_CROSSTALK_USAGE_STOP` | Where sessions stop near a usage limit: 1-100 or `off` | 93 |
+| `CLAUDE_CROSSTALK_USAGE_STOP` | Where sessions stop near a usage limit: 1-100 or `off`. Wins over the profile's own setting | 93 |
 
 Copilot's settings are in [docs/copilot.md](docs/copilot.md).
 

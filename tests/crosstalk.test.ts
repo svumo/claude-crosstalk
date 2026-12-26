@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import {
   addressOf, frameMessages, isLive, LIVE_MS, mayWake, messageFileName,
   pendingNames, profileName, resolveTarget, SHOW_TEXT, showMessages, toolResultCount, toolUseCount,
-  chooseOpenIn, editorFor, EDITORS, helperInstall, findOpened, isSafeLaunch, launchFor, trustProject, vscodeLink, windowArgv, viaCmd, desktopLaunchArgv, encodedCommand, interactiveTaskScript, withLaunchFlags,
+  chooseOpenIn, editorFor, EDITORS, helperInstall, findOpened, folderProblem, guardFor, isSafeLaunch, launchFor, mergeSetup, trustProject, vscodeLink, windowArgv, viaCmd, desktopLaunchArgv, encodedCommand, interactiveTaskScript, withLaunchFlags,
   linuxArgv, linuxCandidates, macArgv, parseOpenArgs, shQuote, userShell, whichArgv,
   appDataFolders, appPanelCommand, appTitle, cleanTitle, labelOf, listLine, projectFolderName, transcriptTitle,
   chosenProfile, choiceLabel, flagApplies, flagEnds, FLAG_MS, handoffName, isPaused, moveChoices, NOT_NOW, parsePercent, pausedNote,
@@ -572,6 +572,18 @@ test('a folder name with cmd or wt signs in it reaches the window whole', async 
   expect(viaCmd(windowArgv('C:\\a(b)^c', 'claude zai'))[7]).toBe('C:\\a^(b^)^^c')
   expect(viaCmd(windowArgv('C:\\my R&D (x)', 'claude zai'))[7]).toBe('C:\\my R&D (x)')
   expect(windowArgv('C:\\a;b', 'claude zai')[4]).toBe('C:\\a\\;b') // a bare ; starts a second wt command
+  expect(windowArgv('C:\\code', 'claude; dir').at(-1)).toBe('claude\\; dir')
+})
+
+test('a folder with %NAME% in it is refused, as cmd.exe would swap in the variable', async ($, on) => {
+  expect(folderProblem('C:\\100% done')).toBe('')
+  expect(folderProblem('C:\\a%TEMP%b')).toMatch(/%TEMP%/)
+  const calls: any[] = []
+  fakeDisk(on, { USERPROFILE: 'C:\\home', CLAUDE_CONFIG_DIR: 'C:\\home\\.claude-work', CLAUDE_CROSSTALK_OPEN_IN: 'window', TEST_CWD: 'C:\\a%TEMP%b' }, (e: any) => { calls.push(e.argv); return RAN_OK })
+  await $.session.start(START)
+  expect(await say($, 'open zai')).toMatch(/%TEMP% in it, which Windows reads as a variable/)
+  expect(calls.some(isWt)).toBe(false)
+  expect(calls.some((a) => a.includes('-EncodedCommand'))).toBe(false)
 })
 
 test('the session that opened is the new one of that profile in this folder', async () => {
@@ -733,7 +745,10 @@ test('a launch from a session with no desktop is a one-shot interactive task tha
   expect(script).toMatch(/New-ScheduledTaskAction -Execute 'cmd\.exe' -Argument '\/d \/c wt -w new -d "C:\\my code\\a & b" powershell -NoExit -Command "claude zai --model opus"'/)
   expect(script).toMatch(/-LogonType Interactive -RunLevel Limited/)
   expect(script).toMatch(/finally \{\n {2}Unregister-ScheduledTask/)
-  expect(script).toMatch(/Is anyone signed in at the computer\?/)
+  expect(script).toMatch(/-eq 267011\) \{ throw '[^']*Is anyone signed in at the computer\?'/) // only when it never ran
+  expect(script).toMatch(/task result ' \+ \$result \+ '\)\. Windows Terminal may be missing/)
+  expect(script).toMatch(/New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries/)
+  expect(script).toMatch(/Register-ScheduledTask .*-Settings \$settings/)
   expect(interactiveTaskScript(['wt', "it's"])).toMatch(/-Argument '\/d \/c wt "it''s"'/) // a quote in a literal is doubled
   expect(interactiveTaskScript(['wt', 'C:\\R&D', 'D:\\my code\\'])).toMatch(/wt "C:\\R&D" "D:\\my code\\\\"'/) // & is quoted, and a last \ can't eat the closing quote
   // The reason goes out as plain text: an uncaught error from an encoded command is XML.
@@ -1037,7 +1052,8 @@ test("a stop point: this session's own first, then a large context's, then the a
   expect(stopPoint({ account: 93, here: 80, large, contextPercent: 70 })).toEqual({ percent: 80, why: 'here' })
   expect(stopPoint({ account: 80, here: 0, large, contextPercent: 70 })).toEqual({ percent: 80, why: 'account' }) // never later than the account
   expect(stopPoint({ account: 93, here: 0, large: null, contextPercent: 99 })).toEqual({ percent: 93, why: 'account' })
-  expect(stopPoint({ account: 0, here: 0, large: null, contextPercent: 10 })).toEqual({ percent: 0, why: 'off' })
+  expect(stopPoint({ account: 0, here: 0, large, contextPercent: 70 })).toEqual({ percent: 0, why: 'off' }) // off is off for a large context too
+  expect(stopPoint({ account: 0, here: 80, large, contextPercent: 70 })).toEqual({ percent: 80, why: 'here' })
   expect(parsePercent('85%')).toBe(85)
   expect(parsePercent('off')).toBe(0)
   expect(parsePercent('0')).toBe(null)
@@ -1050,6 +1066,9 @@ test('a flag stops sessions on its profile or account, until its window resets',
   expect(flagApplies(flag, { profile: 'renamed', account: 'acct-1' }, NOW)).toBe(true)
   expect(flagApplies(flag, { profile: 'team', account: 'acct-2' }, NOW)).toBe(false)
   expect(flagApplies(flag, { profile: 'work' }, NOW + 1000)).toBe(false)
+  expect(flagApplies(flag, { profile: 'work' }, NOW, 0)).toBe(false) // the guard is off here
+  expect(flagApplies(flag, { profile: 'renamed', account: 'acct-1' }, NOW, 95)).toBe(false) // stops later than the other profile
+  expect(flagApplies(flag, { profile: 'renamed', account: 'acct-1' }, NOW, 90)).toBe(true)
   expect(flagEnds({ at: NOW })).toBe(NOW + FLAG_MS)
 })
 
@@ -1279,6 +1298,98 @@ test('usage sets the account point, and off turns the guard off', async ($, on) 
   await settle()
   expect(w.compacted.length).toBe(0)
   expect(await say($, 'usage nonsense')).toMatch(/^Usage:/)
+})
+
+// Off is the whole guard: no stop at 86% with a 70% full context, and no stop for another session's flag.
+const OFFS: [string, any, Record<string, string>, string][] = [
+  ['the shared setting', { usageStop: 0 }, {}, 'shared'],
+  ['the environment', { usageProfiles: { work: 90 } }, { CLAUDE_CROSSTALK_USAGE_STOP: 'off' }, 'environment'],
+  ["the profile's own setting", { usageStop: 90, usageProfiles: { work: 0 } }, {}, 'own'],
+]
+for (const [name, setup, env, from] of OFFS) {
+  test(`off in ${name} turns the large-context rule and other sessions' flags off too`, async ($, on) => {
+    const w = guardWorld(on, NOT_NOW, env)
+    w.files.set(`${BOX}/setup.json`, JSON.stringify({ launch: { team: 'claude team' }, ...setup }))
+    w.files.set(`${BOX}/usage/work.json`, JSON.stringify({ profile: 'work', kind: 'five_hour', percent: 95, resetsAt: RESET, at: NOW }))
+    await $.session.start(START)
+    await measure($, 86, 70)
+    await settle()
+    w.files.tick()
+    for (let i = 0; i < 20; i += 1) await settle()
+    expect(w.compacted.length).toBe(0)
+    expect(w.asked.length).toBe(0)
+    const said = await say($, 'usage')
+    expect(said).toContain(`  work: off (${from})`)
+    expect(said).toMatch(/This session doesn't stop for usage/)
+  })
+}
+
+test('with the guard on, the same flag does stop the session', async ($, on) => {
+  const w = guardWorld(on, NOT_NOW)
+  w.files.set(`${BOX}/usage/work.json`, JSON.stringify({ profile: 'work', kind: 'five_hour', percent: 95, resetsAt: RESET, at: NOW }))
+  await $.session.start(START)
+  w.files.tick()
+  expect(await until(() => w.compacted.length === 1)).toBe(true)
+})
+
+test("a profile's own point wins over the shared one, the environment over both", async () => {
+  const setup = { usageStop: 90, usageProfiles: { work: 80, team: 0, odd: 'x', big: 101 } }
+  expect(guardFor({}, 'work')).toEqual({ percent: 93, from: 'shared' })
+  expect(guardFor(setup, 'personal')).toEqual({ percent: 90, from: 'shared' })
+  expect(guardFor(setup, 'work')).toEqual({ percent: 80, from: 'own' })
+  expect(guardFor(setup, 'team')).toEqual({ percent: 0, from: 'own' })
+  expect(guardFor(setup, 'odd')).toEqual({ percent: 90, from: 'shared' }) // not a whole number from 0 to 100
+  expect(guardFor(setup, 'big')).toEqual({ percent: 90, from: 'shared' })
+  expect(guardFor(setup, 'constructor')).toEqual({ percent: 90, from: 'shared' })
+  expect(guardFor(setup, 'work', 95)).toEqual({ percent: 95, from: 'environment' })
+  expect(guardFor(setup, 'work', 0)).toEqual({ percent: 0, from: 'environment' })
+})
+
+test('usage <profile> sets, shows and clears one profile, and keeps what others wrote', async ($, on) => {
+  const w = guardWorld(on, NOT_NOW)
+  const saved = () => JSON.parse(w.files.get(`${BOX}/setup.json`))
+  w.files.set(`${BOX}/setup.json`, JSON.stringify({ launch: { team: 'claude team' }, byAnotherProgram: { keep: 1 }, usageProfiles: { studio: 70 } }))
+  await $.session.start(START)
+  expect(await say($, 'usage team off')).toMatch(/Usage guard on team: off \(own\)\./)
+  expect(await say($, 'usage work 80')).toMatch(/Usage guard on work: stops at 80% \(own\)\./)
+  expect(saved()).toEqual({ launch: { team: 'claude team' }, byAnotherProgram: { keep: 1 }, usageProfiles: { studio: 70, team: 0, work: 80 } })
+  const listed = await say($, 'usage')
+  expect(listed).toMatch(/ {2}work: stops at 80% \(own\)\n/)
+  expect(listed).toMatch(/ {2}team: off \(own\)\n/)
+  expect(listed).toMatch(/ {2}studio: stops at 70% \(own\)\n/)
+  expect(listed).toMatch(/Shared setting: stops at 93%\./)
+  expect(listed).toMatch(/This session stops at 80%, this profile's own point\./)
+  expect(await say($, 'usage 90')).toMatch(/keep it: studio \(stops at 70%\), team \(off\), work \(stops at 80%\)\./)
+  expect(await say($, 'usage work default')).toMatch(/Usage guard on work: stops at 90% \(shared\)\./)
+  expect(saved().usageProfiles).toEqual({ studio: 70, team: 0 })
+  expect(await say($, 'usage nobody 80')).toMatch(/^Usage: .*Profiles: work, /)
+  expect(saved().usageProfiles).toEqual({ studio: 70, team: 0 })
+})
+
+test('turning the guard off lets go of a session it was holding', async ($, on) => {
+  const w = guardWorld(on, NOT_NOW)
+  await $.session.start(START)
+  await measure($, 94)
+  expect(await until(() => w.asked.length === 1)).toBe(true)
+  await settle()
+  await say($, 'usage work off')
+  await say($, 'usage here off') // writes the record
+  expect(JSON.parse(w.files.get(`${BOX}/sessions/self-1.json`)).guard).toEqual({ here: 0, handled: [], heldUntil: 0 })
+})
+
+test('a save carries only its own change', async () => {
+  const base = { openIn: 'auto', usageProfiles: { work: 80, team: 70 } }
+  const mine = { openIn: 'auto', usageProfiles: { team: 70, personal: 60 } }
+  const theirs = { openIn: 'panel', other: [1], usageProfiles: { work: 80, team: 0, studio: 50 } }
+  expect(mergeSetup(base, mine, theirs)).toEqual({ openIn: 'panel', other: [1], usageProfiles: { team: 0, studio: 50, personal: 60 } })
+})
+
+test("a setup.json that isn't JSON is never overwritten", async ($, on) => {
+  const w = guardWorld(on)
+  w.files.set(`${BOX}/setup.json`, '{ "usageProfiles": { "work": 80 ')
+  await $.session.start(START)
+  expect(await say($, 'usage work 70')).toMatch(/Not saved: .*setup\.json isn't valid JSON/)
+  expect(w.files.get(`${BOX}/setup.json`)).toBe('{ "usageProfiles": { "work": 80 ')
 })
 
 test('move hands a healthy session over at once, and the new one reports back only when blocked or done', async ($, on) => {
